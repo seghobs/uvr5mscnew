@@ -13,7 +13,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from typing import Optional, List
+from typing import Literal, Optional, List
 from fastapi import BackgroundTasks, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -32,13 +32,16 @@ class ApiTests(unittest.TestCase):
         names = {'init_favorites_db', '_get_lyrics_key','_lyrics_keys', 'get_saved_lyrics', 'save_lyrics_db',
                  '_save_lyrics_db', '_lyrics_revision','SyllableModel', 'WordModel', 'LyricSegmentModel',
                  'LyricsRequest', 'SaveLyricsRequest', 'save_lyrics_endpoint',
-                 'KaraokeVideoRequest', 'generate_karaoke_video_endpoint',
+                 'KaraokeLayerStyle', 'KaraokeVideoRequest', 'generate_karaoke_video_endpoint',
                  'run_lyrics_alignment', 'transcribe_lyrics_endpoint', 'ReferenceApplyRequest',
                  'reference_apply_endpoint', 'run_reference_alignment', 'get_output',
                  'run_pasted_sync', 'paste_lyrics_endpoint', 'get_active_lyrics_tasks','invalid_request_handler'}
         nodes = [n for n in source.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in names]
         for n in nodes:
             n.decorator_list = []
+        alias=next(n for n in source.body if isinstance(n,ast.Assign) and
+                   any(isinstance(target,ast.Name) and target.id=='KaraokeLayerId' for target in n.targets))
+        nodes.insert(next(i for i,n in enumerate(nodes) if n.name=='KaraokeVideoRequest'),alias)
         self.tasks = {}
         def create_task(extra=None):
             key = str(len(self.tasks)); self.tasks[key] = {'status': 'processing', **(extra or {})}; return key
@@ -61,6 +64,20 @@ class ApiTests(unittest.TestCase):
         self.addCleanup(anchored.stop)
 
     def tearDown(self): self.tmp.cleanup()
+
+    def test_karaoke_design_validates_layer_controls(self):
+        from pydantic import ValidationError
+        request=self.ns['KaraokeVideoRequest']
+        style={'x':10,'y':-6,'scale':1.3,'rotation':-8,'opacity':.8,'font':'serif',
+               'effect':'glow','color':'#33aaff','visible':True,'order':3}
+        payload=dict(inst_file='sample.wav',segments=[self.seg])
+        self.assertEqual(request(**payload,design={'title':style}).design['title'].model_dump(include=set(style)),style)
+        card={**style,'font':'outfit','cardStyle':'glass','cardMotion':'rise','radius':35,'border':3,'motionDuration':.7}
+        self.assertEqual(request(**payload,design={'stage':card}).design['stage'].model_dump(include=set(card)),card)
+        with self.assertRaises(ValidationError):
+            request(**payload,design={'title':{**style,'scale':50}})
+        with self.assertRaises(ValidationError):
+            request(**payload,design={'unknown':style})
 
     def test_save_roundtrip_preserves_word_times_and_metadata(self):
         req = self.ns['SaveLyricsRequest'](file_name='sample_Vocals.wav', language='tr', segments=[self.seg])

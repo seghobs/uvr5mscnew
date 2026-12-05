@@ -10,6 +10,8 @@ import {updateLyricInput} from '@/lib/lyric-input';
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {KaraokeVideoPreview} from './KaraokeVideoPreview';
+import {KaraokeLayers} from './KaraokeLayers';
+import {layerDefaults,type KaraokeDesign,type LayerId,type LayerStyle} from '@/lib/karaoke-design';
 import {VideoCoverPicker} from './VideoCoverPicker';
 import { KaraokeToolPopover } from './KaraokeToolPopover';
 import {
@@ -188,8 +190,10 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   const [cancellingAllTasks,setCancellingAllTasks] = useState(false);
   const [aiTranscriptDraft,setAITranscriptDraft]=useState<string|null>(null);
   const [rendering, setRendering] = useState(false);
-  const [renderStatusMsg, setRenderStatusMsg] = useState('FFmpeg 1080p Render Ediliyor...');
+  const [renderStatusMsg, setRenderStatusMsg] = useState('GPU · 1080p60 video işleniyor…');
+  const [videoRenderError,setVideoRenderError]=useState('');
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoPlaybackFailed,setVideoPlaybackFailed]=useState(false);
   const [videoFilename, setVideoFilename] = useState('karaoke_video_1080p.mp4');
 
   // SQLite Persistence State
@@ -259,36 +263,112 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
   // Video Customization & Header Banner
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('16:9');
+  const [videoQuality, setVideoQuality] = useState<'compact' | 'high' | 'maximum'>('high');
+  const [editingDesign,setEditingDesign]=useState(false);
+  const [selectedLayer,setSelectedLayer]=useState<LayerId>('title');
+  const [motionPreview,setMotionPreview]=useState<{id:LayerId;started:number}|null>(null);
+  const [design,setDesign]=useState<KaraokeDesign>({});
+  const designFile=vocalStem||instStem;
+  const landscapeKey=`uvr-video-design:landscape:${designFile}`;
+  const portraitKey=`uvr-video-design:portrait:${designFile}`;
+  const designKey=aspectRatio==='9:16'?portraitKey:landscapeKey;
+  const designRef=useRef<KaraokeDesign>({});
+  const designUndo=useRef<KaraokeDesign[]>([]);
+  const [designUndoCount,setDesignUndoCount]=useState(0);
+  const dragOrigin=useRef<KaraokeDesign|null>(null);
+  useEffect(()=>{
+    let stored:KaraokeDesign={};
+    try{stored=JSON.parse(projectStorage.getItem(designKey)||'{}')||{};}catch{}
+    designRef.current=stored;setDesign(stored);
+    designUndo.current=[];setDesignUndoCount(0);dragOrigin.current=null;
+  },[designKey]);
+  const applyDesign=(next:KaraokeDesign)=>{
+    designRef.current=next;setDesign(next);
+  };
+  const persistDesign=()=>projectStorage.setItem(designKey,JSON.stringify(designRef.current));
+  const rememberDesign=(previous:KaraokeDesign)=>{
+    designUndo.current=[...designUndo.current.slice(-39),previous];
+    setDesignUndoCount(designUndo.current.length);
+  };
+  const changeDesign=(next:KaraokeDesign)=>{
+    rememberDesign(designRef.current);applyDesign(next);persistDesign();
+  };
+  const finishDesignDrag=()=>{
+    if(dragOrigin.current){rememberDesign(dragOrigin.current);dragOrigin.current=null;}
+    persistDesign();
+  };
+  const transformDesign=(patch:Partial<LayerStyle>,commit=false)=>{
+    if(!dragOrigin.current)dragOrigin.current=designRef.current;
+    applyDesign({...designRef.current,[selectedLayer]:{...(designRef.current[selectedLayer]??layerDefaults(selectedLayer)),...patch}});
+    if(commit)finishDesignDrag();
+  };
+  const undoDesign=()=>{
+    const previous=designUndo.current.pop();if(!previous)return;
+    setDesignUndoCount(designUndo.current.length);applyDesign(previous);persistDesign();
+  };
   const [theme, setTheme] = useState<'gold' | 'neon' | 'cyberpunk' | 'emerald'>('gold');
   const [headerPrefix, setHeaderPrefix] = useState('orjinal karaoke');
   const [showHeader, setShowHeader] = useState(true);
-  const [title, setTitle] = useState(() => {
-    const clean = instStem
+  const defaultVideoTitle=()=>instStem
       .replace(/\.[^/.]+$/, '')
       .replace(/^(Ensemble|BS-Roformer|MDX|Demucs|VR|UVR)_/i, '')
       .replace(/_(Instrumental|Vocals|other|vocals|inst|drums|bass)/gi, '')
       .replace(/_\d{6,}/g, '')
       .replace(/_/g, ' ')
-      .trim();
-    return clean || 'Karaoke Track';
-  });
+      .trim() || 'Karaoke Track';
+  const [title, setTitle] = useState(defaultVideoTitle);
   const [artist, setArtist] = useState('UVR5 AI Studio');
   const [coverImage,setCoverImage]=useState('');
   const [coverLoading,setCoverLoading]=useState(false);
-  useEffect(()=>{
-    if(!isOpen)return;
-    const file=vocalStem||instStem;
+  const headingKey='uvr-video-heading:'+designFile;
+  const coverKey='uvr-video-cover:'+designFile;
+  const [resetBackup,setResetBackup]=useState<{
+    file:string;values:Record<string,string|null>;aspect:typeof aspectRatio;theme:typeof theme;
+    title:string;artist:string;tag:string;showHeader:boolean;cover:string;design:KaraokeDesign;
+  }|null>(null);
+  const defaultMetadata=()=>{
     let entries:Array<{filename:string;stems:string[]}>=[];
     try{entries=JSON.parse(projectStorage.getItem('uvr_library')||'[]');}catch{}
-    const source=entries.find(item=>item.stems?.includes(file))?.filename;
+    const source=entries.find(item=>item.stems?.includes(designFile))?.filename;
+    return source?parseSongMetadata(source):{artist:'UVR5 AI Studio',title:defaultVideoTitle()};
+  };
+  useEffect(()=>{
+    if(!isOpen)return;
     let saved:{artist:string;title:string;tag?:string}|null=null;
-    try{saved=JSON.parse(projectStorage.getItem('uvr-video-heading:'+file)||'null');}catch{}
-    const metadata=saved||(source?parseSongMetadata(source):null);
-    if(metadata){setArtist(metadata.artist);setTitle(metadata.title);}
+    try{saved=JSON.parse(projectStorage.getItem(headingKey)||'null');}catch{}
+    const metadata=saved??defaultMetadata();
+    setArtist(metadata.artist);setTitle(metadata.title);
     setHeaderPrefix(saved?.tag??'orjinal karaoke');
-    setCoverImage(projectStorage.getItem('uvr-video-cover:'+file)||'');
+    setCoverImage(projectStorage.getItem(coverKey)||'');
   },[isOpen,instStem,vocalStem]);
   const saveHeading=(nextArtist:string,nextTitle:string,tag=headerPrefix)=>projectStorage.setItem('uvr-video-heading:'+(vocalStem||instStem),JSON.stringify({artist:nextArtist,title:nextTitle,tag}));
+  const resetVideoDesign=()=>{
+    const keys=[landscapeKey,portraitKey,headingKey,coverKey];
+    const values=Object.fromEntries(keys.map(key=>[key,projectStorage.getItem(key)]));
+    const defaults=defaultMetadata();
+    if(Object.values(values).every(value=>value===null)&&aspectRatio==='16:9'&&theme==='gold'&&
+       showHeader&&title===defaults.title&&artist===defaults.artist&&headerPrefix==='orjinal karaoke'&&
+       !coverImage&&!Object.keys(designRef.current).length)return;
+    setResetBackup({
+      file:designFile,values,
+      aspect:aspectRatio,theme,title,artist,tag:headerPrefix,showHeader,cover:coverImage,design:designRef.current,
+    });
+    keys.forEach(key=>projectStorage.removeItem(key));
+    applyDesign({});setAspectRatio('16:9');setTheme('gold');setShowHeader(true);
+    setTitle(defaults.title);setArtist(defaults.artist);setHeaderPrefix('orjinal karaoke');setCoverImage('');
+    setSelectedLayer('title');setMotionPreview(null);dragOrigin.current=null;
+    designUndo.current=[];setDesignUndoCount(0);
+  };
+  const undoVideoDesignReset=()=>{
+    if(!resetBackup||resetBackup.file!==designFile)return;
+    for(const [key,value] of Object.entries(resetBackup.values)){
+      if(value===null)projectStorage.removeItem(key);
+      else projectStorage.setItem(key,value);
+    }
+    applyDesign(resetBackup.design);setAspectRatio(resetBackup.aspect);setTheme(resetBackup.theme);
+    setTitle(resetBackup.title);setArtist(resetBackup.artist);setHeaderPrefix(resetBackup.tag);
+    setShowHeader(resetBackup.showHeader);setCoverImage(resetBackup.cover);setResetBackup(null);
+  };
   const [activeTab, setActiveTab] = useState<'verify' | 'lyrics' | 'video'>('verify');
   const [showAdvancedTools, setShowAdvancedTools] = useState(false);
   const [selectedWordIndex, setSelectedWordIndex] = useState(0);
@@ -1746,7 +1826,8 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     stopWordPreview();
     if (audioRef.current) audioRef.current.pause();
     setRendering(true);
-    setRenderStatusMsg('Karaoke Altyazıları & Render Hazırlanıyor...');
+    setRenderStatusMsg('GPU render için sahne hazırlanıyor…');
+    setVideoRenderError('');
     setVideoUrl(null);
     const videoRequest=++videoRequestRef.current;
     try {
@@ -1764,6 +1845,8 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
         header_text: headerPrefix,
         show_header: showHeader,
         aspect_ratio: aspectRatio,
+        design: designRef.current,
+        quality: videoQuality,
         theme: theme,
         cover_image: coverImage||undefined,
       }, (msg) => {
@@ -1772,6 +1855,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
       if(videoRequest!==videoRequestRef.current)return;
       if (res.download_url) {
+        setVideoPlaybackFailed(false);
         setVideoUrl(res.download_url);
         setVideoFilename(res.video_file || 'karaoke_video_1080p.mp4');
         setActiveTab('video');
@@ -1779,10 +1863,12 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
       }
     } catch (err: any) {
       if(videoRequest!==videoRequestRef.current)return;
-      onNotify('error', 'Render Başarısız', err.message || 'Karaoke videosu oluşturulamadı');
+      const message=err.message||'Karaoke videosu oluşturulamadı.';
+      setVideoRenderError(message);
+      onNotify('error','Render başarısız',message);
     } finally {
       if(videoRequest===videoRequestRef.current)setRendering(false);
-      if(videoRequest===videoRequestRef.current)setRenderStatusMsg('FFmpeg 1080p Render Ediliyor...');
+      if(videoRequest===videoRequestRef.current)setRenderStatusMsg('GPU · 1080p60 video işleniyor…');
     }
   };
 
@@ -2941,14 +3027,31 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
         {/* Tab 2: Video Customization & Render */}
         {activeTab === 'video' && (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 min-h-0 custom-scrollbar">
-            <KaraokeVideoPreview onPlay={()=>{audioRef.current?.pause();stopWordPreview();}} key={instStem} file={instStem} segments={segments} theme={theme} aspectRatio={aspectRatio} header={showHeader ? [[artist.trim(),title.trim()].filter(Boolean).join(' - '),headerPrefix.trim()].filter(Boolean).join(' • ') : ''} />
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0 custom-scrollbar">
+            <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
+            <KaraokeVideoPreview onPlay={()=>{audioRef.current?.pause();stopWordPreview();}} key={instStem} design={design} selected={editingDesign?selectedLayer:null} motionPreview={editingDesign?motionPreview:null} onSelect={setSelectedLayer} onTransform={transformDesign} onCommit={finishDesignDrag} file={instStem} segments={segments} theme={theme} aspectRatio={aspectRatio} header={showHeader ? [[artist.trim(),title.trim()].filter(Boolean).join(' - '),headerPrefix.trim()].filter(Boolean).join(' • ') : ''} />
+            <div className="space-y-3">
+            <div className="flex gap-2">
+              <button type="button" aria-pressed={editingDesign} onClick={()=>setEditingDesign(!editingDesign)} className="flex-1 rounded-xl border border-violet-400/40 bg-violet-400/15 px-3 py-2 text-sm font-semibold text-violet-100 hover:bg-violet-400/25">{editingDesign?'Katman düzenlemeyi kapat':'Tasarımı düzenle'}</button>
+              {editingDesign&&<button type="button" disabled={!designUndoCount} onClick={undoDesign} className="rounded-xl border border-white/10 px-3 text-xs text-violet-200 disabled:opacity-30">Geri al</button>}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button type="button" onClick={resetVideoDesign} disabled={rendering||coverLoading}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-40">
+                <RotateCcw size={15}/> Tüm tasarımı sıfırla
+              </button>
+              {resetBackup?.file===designFile&&<button type="button" onClick={undoVideoDesignReset} disabled={rendering||coverLoading}
+                className="rounded-lg px-2 py-1 text-xs text-violet-200 underline underline-offset-4 disabled:opacity-40">Sıfırlamayı geri al</button>}
+            </div>
+            {editingDesign&&<KaraokeLayers design={design} selected={selectedLayer} onSelect={setSelectedLayer} onChange={changeDesign} onPlayMotion={()=>setMotionPreview({id:selectedLayer,started:performance.now()})} onReset={()=>{
+              const next={...design,[selectedLayer]:{...layerDefaults(selectedLayer),order:design[selectedLayer]?.order??layerDefaults(selectedLayer).order}};changeDesign(next);
+            }}/>}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-1 gap-3">
               {/* Aspect Ratio Picker */}
               <div className="p-4 rounded-2xl bg-[#14121c]/60 border border-white/10 space-y-3">
                 <label className="text-xs font-bold text-zinc-200 flex items-center gap-2">
                   <Monitor className="w-4 h-4 text-indigo-400" />
-                  <span>Video Formatı / En Boy Oranı</span>
+                  <span>Video formatı</span>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -2963,7 +3066,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                     <Monitor className="w-5 h-5 text-indigo-400" />
                     <div>
                       <div className="text-xs font-black">16:9 (Yatay)</div>
-                      <div className="text-[10px] text-zinc-400">YouTube Standart</div>
+                      <div className="text-[10px] text-zinc-400">YouTube</div>
                     </div>
                   </button>
 
@@ -2985,17 +3088,40 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                 </div>
               </div>
 
+              <fieldset className="p-4 rounded-2xl bg-[#14121c]/60 border border-white/10 space-y-2">
+                <legend className="px-1 text-xs font-bold text-zinc-200">Video kalitesi · GPU</legend>
+                {([
+                  {id:'compact',label:'Ekonomik',bitrate:8,seconds:50.1},
+                  {id:'high',label:'Yüksek',bitrate:16,seconds:50.2},
+                  {id:'maximum',label:'En yüksek',bitrate:24,seconds:51.4},
+                ] as const).map(({id,label,bitrate,seconds})=>(
+                  <label key={id} className={cn(
+                    'flex items-center gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer',
+                    videoQuality===id?'border-indigo-500/50 bg-indigo-500/20':'border-white/10 bg-white/5'
+                  )}>
+                    <input type="radio" name="karaoke-video-quality" value={id} checked={videoQuality===id}
+                      onChange={()=>setVideoQuality(id)} disabled={rendering} className="accent-violet-400"/>
+                    <span className="font-semibold text-zinc-100">{label}</span>
+                    <span className="text-zinc-400">{bitrate} Mb/sn hedef</span>
+                    <span className="ml-auto tabular-nums text-violet-200">{seconds.toLocaleString('tr-TR',{minimumFractionDigits:1})} sn</span>
+                  </label>
+                ))}
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  Ölçüm: Lê Lê Dayê (6:09) · RTX 5060 · 1080p60 yatay
+                </p>
+              </fieldset>
+
               {/* Theme Color Picker */}
               <div className="p-4 rounded-2xl bg-[#14121c]/60 border border-white/10 space-y-3">
                 <label className="text-xs font-bold text-zinc-200 flex items-center gap-2">
                   <Palette className="w-4 h-4 text-indigo-400" />
-                  <span>Görsel Tema & Renk Paleti</span>
+                  <span>Renk teması</span>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {[
                     { id: 'gold', name: 'Gold Studio', color: 'from-amber-500 to-amber-700' },
-                    { id: 'neon', name: 'Neon Sky', color: 'from-indigo-500 to-indigo-600' },
-                    { id: 'cyberpunk', name: 'Cyberpunk', color: 'from-indigo-500 to-indigo-600' },
+                    { id: 'neon', name: 'Neon Sky', color: 'from-cyan-200 to-sky-500' },
+                    { id: 'cyberpunk', name: 'Cyberpunk', color: 'from-fuchsia-300 to-purple-600' },
                     { id: 'emerald', name: 'Emerald Wave', color: 'from-emerald-500 to-indigo-700' },
                   ].map((tItem) => (
                     <button
@@ -3021,7 +3147,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold text-zinc-200 flex items-center gap-2">
                   <Music className="w-4 h-4 text-indigo-400" />
-                  <span>Video Üst Başlığı & Filigran (Özelleştirilebilir)</span>
+                  <span>Video başlığı</span>
                 </label>
                 <button
                   type="button"
@@ -3039,7 +3165,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
               {showHeader && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 xl:grid-cols-1 gap-3">
                     <div>
                       <span className="text-[10px] font-mono text-zinc-400 uppercase block mb-1 font-bold">1. Sanatçı Adı</span>
                       <input
@@ -3072,15 +3198,6 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Live Header Text Preview */}
-                  <div className="p-3 rounded-xl bg-black/50 border border-white/10 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-mono uppercase text-zinc-400 font-bold shrink-0">Ekranda Gözükecek Başlık:</span>
-                    <span className="text-xs font-bold font-mono text-indigo-300 truncate">
-                      {artist.trim() ? `${artist.trim()} - ` : ''}
-                      {title.trim() || 'Şarkı Adı'}
-                      {headerPrefix.trim() ? ` • ${headerPrefix.trim()}` : ''}
-                    </span>
-                  </div>
                 </div>
               )}
             <VideoCoverPicker key={vocalStem||instStem} value={coverImage} disabled={rendering} onBusyChange={setCoverLoading} onChange={image=>{
@@ -3089,6 +3206,8 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
               const key='uvr-video-cover:'+(vocalStem||instStem);
               if(image)projectStorage.setItem(key,image);else projectStorage.removeItem(key);
             }}/>
+            </div>
+            </div>
             </div>
 
             {/* Video Preview Player (when rendered) */}
@@ -3110,13 +3229,16 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                 </div>
 
                 <div className="rounded-2xl overflow-hidden border border-white/10 bg-black aspect-video max-h-64 flex items-center justify-center">
-                  <video src={videoUrl} poster={coverImage||undefined} controls className="w-full h-full object-contain" />
+                  {videoPlaybackFailed ? <p className="p-4 text-sm text-zinc-200">Tarayıcı MP4’ü oynatamadı. Dosyayı indirip video oynatıcıda açabilirsiniz.</p> : <video src={videoUrl} poster={coverImage||undefined} onError={()=>setVideoPlaybackFailed(true)} controls className="w-full h-full object-contain" />}
                 </div>
               </div>
             )}
           </div>
         )}
 
+        {activeTab==='video'&&videoRenderError&&<div role="alert" className="border-t border-rose-400/20 bg-rose-400/10 px-6 py-3 text-sm text-rose-200">
+          Video kaydedilemedi. {videoRenderError}
+        </div>}
         {activeTab === 'video' && renderErrors.length > 0 && <div role="alert" className="border-t border-indigo-400/15 bg-indigo-400/5 px-6 py-3 text-sm text-indigo-200">Video oluşturmadan önce düzelt: {renderErrors[0]} <button className="ml-2 underline underline-offset-4" onClick={() => setActiveTab('lyrics')}>Senkrona dön</button></div>}
         {/* Modal Footer */}
         <div className="px-5 py-3 sm:px-8 shrink-0 border-t border-white/[0.06] bg-[#14121c]/60 flex items-center justify-between gap-3">
@@ -3148,12 +3270,12 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
               {rendering ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>{renderStatusMsg || 'FFmpeg 1080p Render Ediliyor...'}</span>
+                  <span>{renderStatusMsg || 'GPU · 1080p60 video işleniyor…'}</span>
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  <span>{activeTab === 'verify' ? 'Senkronu kontrol et' : activeTab === 'lyrics' ? 'Video tasarımına geç' : 'Videoyu oluştur · 1080p'}</span>
+                  <span>{activeTab === 'verify' ? 'Senkronu kontrol et' : activeTab === 'lyrics' ? 'Video tasarımına geç' : 'Videoyu oluştur · 1080p60'}</span>
                 </>
               )}
             </button>

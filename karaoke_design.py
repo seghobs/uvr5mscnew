@@ -5,6 +5,75 @@ import uuid
 import math
 import re
 
+KARAOKE_FONTS = Path(__file__).resolve().parent / 'frontend/public/karaoke-fonts'
+LYRIC_FONT = KARAOKE_FONTS / 'Manrope-ExtraBold.ttf'
+
+
+def cover_title_events(header, width, duration, theme):
+    from PIL import ImageFont
+    from karaoke_timing import ass_time,escape_ass
+    heading, _, note = header.partition(' • ')
+    artist, separator, song = heading.partition(' - ')
+    main = song if separator else heading
+    detail = ' · '.join(filter(None, (artist if separator else '', note)))
+    accent = {'gold':'5BBBF3','neon':'EAD05B','cyberpunk':'F169DC','emerald':'ACDA57'}.get(theme,'5BBBF3')
+    width_limit = width-250
+    size = 65 if width == 1080 else 76
+    if detail:
+        detail = detail.upper()
+    event = f'Dialogue: 0,0:00:00.00,{ass_time(duration)},Title,,0,0,0,,'
+    output = [f'{event}{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H{accent}&'
+              f'\\clip(90,61,100,61)\\t(0,420,0.55,\\clip(90,61,100,149))\\p1}}'
+              'm 92 61 l 98 61 98 149 92 149']
+    for label,font,face,point,y,color,delay,reveal,rise in (
+            (main,KARAOKE_FONTS/'DMSerifDisplay-Regular.ttf','DM Serif Display',size,76 if detail else 66,
+             'F6F3EF',140,920,25),
+            (detail,LYRIC_FONT,'Manrope ExtraBold',23,44,accent,85,570,11)):
+        if not label:
+            continue
+        length = ImageFont.truetype(str(font),point).getlength(label)
+        scale = min(1,width_limit/max(1,length))*100
+        right=117+math.ceil(min(width_limit,length))+10
+        output.append(f'{event}{{\\an7\\move(117,{y+rise},117,{y},{delay},{reveal})'
+                      f'\\fn{face}\\fs{point}\\b0\\q2\\fscx{scale:.3f}\\bord0\\shad0\\1c&H{color}&'
+                      f'\\alpha&HFF&\\t({delay},{delay+220},\\alpha&H00&)'
+                      f'\\clip(116,34,116,172)\\t({delay},{reveal},0.65,\\clip(116,34,{right},172))}}'
+                      f'{escape_ass(label)}')
+    return output
+
+
+def lyric_width(width, upcoming=False):
+    side = 68 if width == 1080 else 94
+    if upcoming:
+        left,right=upcoming_text_bounds(width)
+        return right-left
+    return width - 2 * (side + 38)
+
+
+def upcoming_text_bounds(width):
+    side,split=(68,176) if width==1080 else (94,214)
+    return side+32+split+18,width-side-52
+
+
+def upcoming_tags(text, width, font_size):
+    from PIL import ImageFont
+    font_path=LYRIC_FONT
+    try:
+        font=ImageFont.truetype(str(font_path),font_size)
+    except OSError:
+        font=ImageFont.load_default(size=font_size)
+    length=font.getlength(text)
+    scale=min(1,lyric_width(width,upcoming=True)/max(1,length))
+    top,bottom=upcoming_card_bounds(width==1080)
+    center=(top+bottom)/2+4
+    x=sum(upcoming_text_bounds(width))//2
+    return (f'{{\\an5\\move({x},{center-8:.1f},{x},{center:.1f},0,200)'
+            f'\\q2\\fscx{scale*100:.3f}\\fad(150,80)}}')
+
+
+def upcoming_card_bounds(vertical):
+    return (777,852) if vertical else (330,409)
+
 
 def prepare_word_geometry(segments, width, height, baseline, font_size):
     """Measure the actual libass glyphs, not a different font engine's widths."""
@@ -13,13 +82,13 @@ def prepare_word_geometry(segments, width, height, baseline, font_size):
     from PIL import Image,ImageFont
     from karaoke_timing import ass_time,escape_ass
     root=Path(__file__).resolve().parent;cache=root/'cache'/'ass_word_geometry';cache.mkdir(parents=True,exist_ok=True)
-    font_path=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts/segoeuib.ttf'
+    font_path=LYRIC_FONT
     if not font_path.is_file():return [None for _ in segments]
     font=ImageFont.truetype(str(font_path),font_size);metric=font_size/sum(font.getmetrics())
     records=[];pending={}
     for row in segments:
         words=[w['word'] for w in row.get('words') or [{'word':row['text']}]]
-        identity=json.dumps(['libass-tv-rgb-v3',words,width,height,baseline,font_size,font_path.stat().st_mtime_ns],ensure_ascii=False)
+        identity=json.dumps(['libass-manrope-v1',words,width,height,baseline,font_size,font_path.stat().st_mtime_ns],ensure_ascii=False)
         key=hashlib.sha256(identity.encode('utf-8')).hexdigest();path=cache/(key+'.json')
         if path.is_file():records.append(json.loads(path.read_text(encoding='utf-8')));continue
         records.append(key);pending[key]=words
@@ -31,19 +100,19 @@ def prepare_word_geometry(segments, width, height, baseline, font_size):
             folder=Path(temporary)
             header=['[Script Info]','ScriptType: v4.00+',f'PlayResX: {width}',f'PlayResY: {height}','[V4+ Styles]',
                     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-                    f'Style: Active,Segoe UI,{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,1,0,2,120,120,0,1',
+                    f'Style: Active,Manrope ExtraBold,{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,120,120,0,1',
                     '[Events]','Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text']
             colors=[]
             for i,(key,words) in enumerate(pending.items()):
                 if len(words)>2197:raise ValueError('Bir söz satırı çok uzun; daha kısa satırlara bölün.')
-                scale=min(1,(width-120)/max(1,font.getlength(' '.join(words))*metric))
+                scale=min(1,lyric_width(width)/max(1,font.getlength(' '.join(words))*metric))
                 palette=[(64+j%13*14,65+j//13%13*14,66+j//169*14) for j in range(len(words))]
                 label=' '.join(f'{{\\1c&H{b:02X}{g:02X}{r:02X}&}}{escape_ass(word)}' for word,(r,g,b) in zip(words,palette))
                 header.append(f'Dialogue: 0,{ass_time(i)},{ass_time(i+1)},Active,,0,0,0,,{{\\an2\\pos({width/2:.3f},{baseline})\\fscx{scale*100:.4f}\\q2\\bord1\\shad0}}{label}')
                 colors.append((key,palette,scale))
             (folder/'layout.ass').write_text('\n'.join(header),encoding='utf-8')
             subprocess.run([ffmpeg,'-y','-v','error','-f','lavfi','-i',f'color=black:s={width}x{height}:r=1:d={len(colors)}',
-                            '-vf','format=rgb24,subtitles=layout.ass','-frames:v',str(len(colors)),'-threads','1','glyph-%03d.png'],cwd=folder,check=True,capture_output=True)
+                            '-vf','format=rgb24,subtitles=layout.ass:fontsdir=../../../frontend/public/karaoke-fonts','-frames:v',str(len(colors)),'-threads','1','glyph-%03d.png'],cwd=folder,check=True,capture_output=True)
             for i,(key,palette,scale) in enumerate(colors):
                 origin_y=max(0,baseline-font_size*2)
                 pixels=np.asarray(Image.open(folder/f'glyph-{i+1:03d}.png').convert('RGB').crop((0,origin_y,width,min(height,baseline+font_size*2)))).astype('int16')
@@ -111,7 +180,7 @@ def row_gradient_layers(events, baseline, font_size, width, height, motion, them
                 left,_,right,_=rect_at(delta);t=at+delta/1000
                 offset=0;scale=1
                 if motion:
-                    offset=(180 if height>width else 160)*max(0,min(1,(t-motion['leave'])/.48))
+                    offset=(88 if height>width else 66)*max(0,min(1,(t-motion['leave'])/.48))
                     scale=1-.35*max(0,min(1,(t-motion['shrink'])/.48))
                 left=width/2+(left-width/2)*scale;right=width/2+(right-width/2)*scale
                 return f'\\clip({left:.2f},{baseline+(top-baseline)*scale+offset:.2f},{right:.2f},{baseline+(bottom-baseline)*scale+offset:.2f})'
@@ -127,7 +196,7 @@ def progress_events(duration, width, theme='gold'):
     if not math.isfinite(duration) or duration <= 0:
         return []
     color={'gold':'5BBBF3','neon':'EAD05B','cyberpunk':'F169DC','emerald':'ACDA57'}.get(theme,'5BBBF3')
-    left,right,y=110,width-390,205
+    left,right,y=110,width-258,205
     end=ass_time(duration)
     drawing=f'm {left} {y-3} l {right} {y-3} {right} {y+3} {left} {y+3}'
     events=[f'Dialogue: 2,0:00:00.00,{end},Active,,0,0,0,,{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H{color}&\\clip({left},0,{left},220)\\t(0,{round(duration*1000)},\\clip({left},0,{right},220))\\p1}}{drawing}']
@@ -138,28 +207,64 @@ def progress_events(duration, width, theme='gold'):
     return events
 
 
-def row_motion(segment, last=False, next_start=float('inf')):
+ROW_ENTRY_LEAD = .85
+
+
+def row_motion(segment, last=False, next_start=float('inf'), previous_end=0):
     from karaoke_timing import is_music_label
     start,end=segment['start'],segment['end']
-    leave=max(start,min(end+(0 if is_music_label(segment['text']) else 2 if last else .35),next_start)-.48)
-    fade=max(end,leave+.48)
-    return dict(enter=max(0,start-.48),leave=leave,shrink=max(end,leave),fade=fade,end=fade+.36)
+    enter=min(start,max(previous_end+.18 if previous_end else 0,start-ROW_ENTRY_LEAD))
+    settled=max(enter,start-.37)
+    next_enter=min(next_start,max(end+.18,next_start-ROW_ENTRY_LEAD))
+    end_display=min(next_enter,end+(0 if is_music_label(segment['text']) else 2 if last else .48))
+    leave=min(end,end_display)
+    fade=max(leave,end_display-.36)
+    return dict(enter=enter,settled=settled,leave=leave,shrink=leave,fade=fade,end=end_display)
+
+
+def phrase_meter_event(start, end, width, height, color):
+    """Fill the stage rail over the exact duration of the sung phrase."""
+    from karaoke_timing import ass_time
+    left = 116 if height > width else 180
+    right = width-left
+    y = 1150 if height > width else 674
+    return (f'Dialogue: 3,{ass_time(start)},{ass_time(end)},Active,,0,0,0,,'
+            f'{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H{color}&'
+            f'\\clip({left},{y},{left},{y+4})\\t(0,{round((end-start)*1000)},'
+            f'\\clip({left},{y},{right},{y+4}))\\p1}}'
+            f'm {left} {y} l {right} {y} {right} {y+4} {left} {y+4}')
 
 
 def lead_cue_events(show_start, spoken_start, width, baseline, theme):
     """A visible three-second preparation clock, independent of lyric fill."""
     from karaoke_timing import ass_time
-    start=max(show_start,spoken_start-3);end=spoken_start-.48
+    start=max(show_start,spoken_start-3);end=spoken_start-ROW_ENTRY_LEAD
     if end<=start:return []
     color={'gold':'00C8FF','neon':'FFE606','cyberpunk':'E040FF','emerald':'70EA20'}.get(theme,'00C8FF')
-    left,right,y=width/2-70,width/2+70,baseline+62
-    fraction=max(0,min(1,(start-spoken_start+3)/3));initial=left+(right-left)*fraction
-    final=left+(right-left)*(1-.48/3)
-    drawing=f'm {left} {y} l {right} {y} {right} {y+3} {left} {y+3}'
-    events=[f'Dialogue: 0,{ass_time(start)},{ass_time(end)},Active,,0,0,0,,{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H{color}&\\fad(120,150)\\clip({left},0,{initial},{y+4})\\t(0,{round((end-start)*1000)},\\clip({left},0,{final},{y+4}))\\p1}}{drawing}']
+    left,top=width//2-166,baseline+86
+    duration=round((end-start)*1000)
+    frame=f'Dialogue: 3,{ass_time(start)},{ass_time(end)},Active,,0,0,0,,'
+    outline='m 20 0 l 312 0 b 323 0 332 9 332 20 l 332 88 b 332 99 323 108 312 108 l 20 108 b 9 108 0 99 0 88 l 0 20 b 0 9 9 0 20 0'
+    events=[f'{frame}{{\\an7\\move({left},{top+12},{left},{top},0,180)\\fad(140,120)'
+            f'\\bord1\\shad0\\1c&H221A17&\\3c&H{color}&\\p1}}{outline}',
+            f'{frame}{{\\an4\\move({left+96},{top+47},{left+96},{top+35},0,180)'
+            '\\fad(140,120)\\fs23\\bord0\\shad0\\1c&HF3EEE8&}VOKAL GİRİŞİ']
+    track_left,track_right,y=left+96,left+302,top+70
+    initial=round(track_left+(track_right-track_left)*(start-spoken_start+3)/3)
+    final=round(track_left+(track_right-track_left)*(1-ROW_ENTRY_LEAD/3))
+    drawing=' '.join(f'm {x} {y} l {x+62} {y} {x+62} {y+5} {x} {y+5}' for x in (track_left,track_left+72,track_left+144))
+    bar=f'\\an7\\pos(0,0)\\bord0\\shad0\\fad(140,120)\\1c&H{color}&'
+    events.append(f'{frame}{{{bar}\\alpha&HA0&\\p1}}{drawing}')
+    events.append(f'{frame}{{{bar}\\clip({track_left},{y},{initial},{y+6})'
+                  f'\\t(0,{duration},\\clip({track_left},{y},{final},{y+6}))\\p1}}{drawing}')
     for remaining in (3,2,1):
         a=max(start,spoken_start-remaining);b=min(end,spoken_start-remaining+1)
-        if b>a:events.append(f'Dialogue: 0,{ass_time(a)},{ass_time(b)},Active,,0,0,0,,{{\\an2\\pos({width/2},{baseline+48})\\fs18\\b0\\bord0\\shad0\\1c&HC6B9B4&}}{remaining} sn · HAZIRLAN')
+        if b<=a:
+            continue
+        events.append(f'Dialogue: 4,{ass_time(a)},{ass_time(b)},Active,,0,0,0,,'
+                      f'{{\\an5\\move({left+48},{top+63},{left+48},{top+54},0,160)'
+                      f'\\fad(70,80)\\fs59\\bord0\\shad0\\1c&H{color}&'
+                      f'\\fscx112\\fscy112\\t(0,180,\\fscx100\\fscy100)}}{remaining:02d}')
     return events
 
 
@@ -167,7 +272,7 @@ def soft_word_events(segment, display_end, width, height, baseline, font_size, t
     """Horizontal feathered sweep on measured media times, with a white base."""
     from PIL import ImageFont
     from karaoke_timing import ass_time,escape_ass
-    font_path=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts/segoeuib.ttf'
+    font_path=LYRIC_FONT
     if not font_path.is_file():return None
     font=ImageFont.truetype(str(font_path),font_size)
     words=segment.get('words') or [{'word':segment['text'],'start':segment['start'],'end':segment['end'],'timing_source':'estimated'}]
@@ -175,7 +280,7 @@ def soft_word_events(segment, display_end, width, height, baseline, font_size, t
     # libass normalizes font size to ascent + descent, whereas Pillow uses em.
     metric_scale=font_size/sum(font.getmetrics())
     lengths=[font.getlength(p)*metric_scale for p in pieces];total=sum(lengths)
-    scale=geometry['scale'] if geometry else min(1,(width-120)/max(total,1));x=(width-total*scale)/2
+    scale=geometry['scale'] if geometry else min(1,lyric_width(width)/max(total,1));x=(width-total*scale)/2
     color={'gold':'00C8FF','neon':'FFE606','cyberpunk':'E040FF','emerald':'70EA20'}.get(theme,'00C8FF')
     settled={'gold':'0098FF','neon':'E6B800','cyberpunk':'BD00D8','emerald':'50BB00'}.get(theme,'0098FF')
     if motion:display_end=motion['end']
@@ -184,7 +289,7 @@ def soft_word_events(segment, display_end, width, height, baseline, font_size, t
     label=escape_ass(''.join(pieces))
     # All layers draw ONE centered line. Glyph spacing is owned by libass,
     # never by a separately positioned dialogue for each individual word.
-    events.append(f'Dialogue: 1,{row_start},{row_end},Active,,0,0,0,,{{{pos}\\1c&HC6B9B4&}}{label}')
+    events.append(f'Dialogue: 1,{row_start},{row_end},Active,,0,0,0,,{{{pos}\\1c&HE9E2DC&}}{label}')
     from karaoke_syllable_timing import syllable_pieces
     units=[]
     for index,(word,piece,length) in enumerate(zip(words,pieces,lengths)):
@@ -203,6 +308,8 @@ def soft_word_events(segment, display_end, width, height, baseline, font_size, t
         x+=length*scale
     for word,x,right in units:
         start,end=word['start'],word['end']
+        if start>=display_end:
+            continue
         if end>start and word.get('timing_source')!='estimated':
             duration=max(1,round((end-start)*1000));half=max(1,round(duration/2))
             feather=min(48,(right-x)*.35);middle=(x+right)/2
@@ -225,7 +332,7 @@ def soft_word_events(segment, display_end, width, height, baseline, font_size, t
     if motion:
         # Every overlay uses offsets from its own event start to the SAME
         # media-time handoff, including a syllable still filling during exit.
-        distance=180 if height>width else 160
+        distance=88 if height>width else 66
         animated=[]
         for event in events:
             fields=event.split(',',9)
@@ -244,12 +351,27 @@ def soft_word_events(segment, display_end, width, height, baseline, font_size, t
             event=event.replace('}',f'\\t({fade_start},{fade_end},\\alpha&HFF&)'+ '}',1)
             animated.append(event)
         if segment['start']>motion['enter']:
-            milliseconds=round((segment['start']-motion['enter'])*1000)
-            animated.insert(0,f'Dialogue: 1,{ass_time(motion["enter"])},{row_start},Active,,0,0,0,,{{\\an2\\move({width/2},{baseline-distance},{width/2},{baseline},0,{milliseconds})\\fs{font_size*.4:.3f}\\fscx{scale*100:.4f}\\t(0,{milliseconds},\\fs{font_size})\\fad(240,0)\\q2\\bord1\\shad0\\1c&HC6B9B4&}}{label}')
-            from karaoke_timing import is_music_label
-            if not is_music_label(segment['text']):
-                ghost_end=min(segment['start'],motion['enter']+.24)
-                animated.append(f'Dialogue: 0,{ass_time(motion["enter"])},{ass_time(ghost_end)},Upcoming,,0,0,0,,{{\\an2\\pos({width/2},{baseline-distance})\\fs{font_size*.4:.3f}\\b0\\q2\\bord0\\shad0\\1c&H9C9595&\\fad(0,{round((ghost_end-motion["enter"])*1000)})}}{label}')
+            milliseconds=round((motion['settled']-motion['enter'])*1000)
+            entry_baseline=830 if height>width else 390
+            position=(f'\\move({width/2},{entry_baseline},{width/2},{baseline},0,{milliseconds})'
+                      if milliseconds else f'\\pos({width/2},{baseline})')
+            size=(f'\\fs{font_size*.65:.3f}\\t(0,{milliseconds},1.5,\\fs{font_size})'
+                  if milliseconds else f'\\fs{font_size}')
+            animated.insert(0,f'Dialogue: 1,{ass_time(motion["enter"])},{row_start},Active,,0,0,0,,{{\\an2{position}{size}\\fscx{scale*100:.4f}\\q2\\bord1\\shad0\\fad(100,0)\\1c&HE9E2DC&}}{label}')
+        if segment['end']>segment['start'] and any(
+                not word.get('needs_review') and word.get('timing_source')!='estimated' for word in words):
+            animated.append(phrase_meter_event(segment['start'],segment['end'],width,height,color))
+        for word, (left, right) in zip(words, geometry['boxes'] if geometry else []):
+            start=max(segment['start'],word['start'])
+            end=min(word['end'],display_end)
+            if end<=start or word.get('needs_review') or word.get('timing_source')=='estimated':
+                continue
+            at=lambda time: baseline+10+distance*max(0,min(1,(time-motion['leave'])/.48))
+            travel=max(1,round((end-start)*1000))
+            marker='m -7 0 l 0 -5 7 0 0 5'
+            animated.append(f'Dialogue: 4,{ass_time(start)},{ass_time(end)},Active,,0,0,0,,'
+                            f'{{\\an7\\move({left},{at(start):.2f},{right},{at(end):.2f},0,{travel})'
+                            f'\\bord0\\shad0\\1c&H{color}&\\p1}}{marker}')
         return animated
     return events
 
@@ -280,52 +402,105 @@ def ambient_events(duration, width, height):
     return events
 
 
-def studio_background(directory, theme='gold', vertical=False):
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+def studio_background(directory, theme='gold', vertical=False, layer='all'):
+    from PIL import Image, ImageDraw, ImageFont
     import numpy as np
     palette = {'gold': (243, 187, 91), 'neon': (91, 208, 234),
                'cyberpunk': (220, 105, 241), 'emerald': (87, 218, 172)}
     accent = palette.get(theme, palette['gold'])
-    path = Path(directory) / f'studio_editorial_v4_{theme if theme in palette else "gold"}_{"portrait" if vertical else "landscape"}.png'
+    path = Path(directory) / f'studio_editorial_v15_{layer}_{theme if theme in palette else "gold"}_{"portrait" if vertical else "landscape"}.png'
     if path.exists():
         return path
     width, height = (1080, 1920) if vertical else (1920, 1080)
-    y, x = np.mgrid[0:height:4, 0:width:4].astype(float)
-    x /= width; y /= height
-    warm = np.exp(-(((x-.06)/.42)**2 + ((y-.13)/.38)**2)*2)
-    cool = np.exp(-(((x-.94)/.4)**2 + ((y-.85)/.45)**2)*2)
-    base = np.zeros((*x.shape, 3)) + [8, 10, 19]
-    base += warm[...,None] * np.array(accent)[None,None,:] * .17
-    base += cool[...,None] * np.array([92, 82, 187])[None,None,:] * .27
-    image = Image.fromarray(base.clip(0,255).astype('uint8')).resize((width,height),Image.Resampling.BICUBIC).convert('RGBA')
-    ornaments = Image.new('RGBA', image.size); draw = ImageDraw.Draw(ornaments)
-    # Open typography stage, with a sculptural halo rather than a giant UI card.
-    cx,cy=width-160,190
-    for radius in (82,98,118,146,180,222):
-        draw.ellipse((cx-radius,cy-radius,cx+radius,cy+radius),outline=(*accent,40 if radius<150 else 18),width=1)
-    draw.arc((cx-119,cy-119,cx+119,cy+119),205,310,fill=(*accent,180),width=3)
-    for i in range(7):
-        bar=14+((i*19)%41)
-        draw.rounded_rectangle((cx-38+i*12,cy-bar/2,cx-33+i*12,cy+bar/2),radius=2,fill=(*accent,150))
-    for i in range(18):
-        draw.line((80+i*18,height-470,80+i*18,height-340+(i%3)*8),fill=(156,144,210,12),width=1)
-    draw.rounded_rectangle((110,202,width-390,208),radius=3,fill=(215,211,234,28))
-    label_y=745 if vertical else 300
-    draw.rounded_rectangle((width/2-82,label_y,width/2+82,label_y+38),radius=19,fill=(*accent,14),outline=(*accent,40),width=1)
+    if layer in ('all','background'):
+        y, x = np.mgrid[0:height:2, 0:width:2].astype(float)
+        x /= width; y /= height
+        tint = np.array(accent, dtype=float)
+        indigo = np.array((80, 83, 187), dtype=float)
+        base = np.zeros((*x.shape, 3)) + [7, 9, 19]
+        left_haze = np.exp(-(((x-.03)/.54)**2+((y-.86)/.43)**2)*2)
+        right_haze = np.exp(-(((x-.91)/.52)**2+((y-.24)/.43)**2)*2)
+        base += left_haze[...,None]*indigo*.34 + right_haze[...,None]*tint*.19
+
+        # Long light folds sweep in from opposite edges, with a dark center behind lyrics.
+        folds = (
+            (.22-.43*x+.12*np.sin(3.9*x+.4), .62, tint, .60),
+            (.34-.47*x+.17*np.sin(3.6*x-.15), .69, tint*.70+indigo*.30, .40),
+            (.65+.40*x+.15*np.sin(3.7*x+.6), .30, indigo, .55),
+            (.78+.33*x+.09*np.sin(3.8*x+.75), .25, tint*.38+indigo*.62, .32),
+        )
+        for path_y, focus_x, color, strength in folds:
+            distance = y-path_y
+            taper = np.exp(-((x-focus_x)/.37)**2)
+            body = np.exp(-(distance/.061)**2)*.40
+            highlight = np.exp(-((distance-.016)/.011)**2)*.55
+            edge = np.exp(-((distance+.016)/.0045)**2)*.12
+            base += ((body+highlight+edge)*taper*strength)[...,None]*color
+        vignette = np.clip(((x-.5)/.85)**2+((y-.46)/.88)**2,0,1)
+        base *= 1-.31*vignette[...,None]
+        base += np.random.default_rng(7).uniform(0,2.2,(*x.shape,1))
+        image = Image.fromarray(base.clip(0,255).astype('uint8')).resize((width,height),Image.Resampling.BICUBIC).convert('RGBA')
+    else:
+        image = Image.new('RGBA',(width,height))
+    layers = {}
+    def sheet(name):
+        layers[name] = Image.new('RGBA', image.size)
+        return ImageDraw.Draw(layers[name])
+
+    draw = sheet('stage')
+    side = 68 if vertical else 94
+    top,bottom = (746, 1184) if vertical else (300, 704)
+    right = width-side
+    draw.rounded_rectangle((side,top+13,right,bottom+13),radius=32,fill=(0,0,0,143))
+    draw.rounded_rectangle((side,top,right,bottom),radius=32,
+                           fill=(13,16,25,247),outline=(126,137,167,102),width=1)
+    card_w,card_h=right-side,bottom-top
+    face=Image.new('RGBA',(card_w,card_h))
+    face_draw=ImageDraw.Draw(face)
+    for row in range(card_h):
+        fraction=row/card_h
+        glow=(1-fraction)**2
+        fill=tuple(round(value+glow*channel*.081+fraction*3) for value,channel in zip((11,14,23),accent))
+        face_draw.line((0,row,card_w,row),fill=(*fill,250))
+    face_mask=Image.new('L',face.size)
+    ImageDraw.Draw(face_mask).rounded_rectangle((1,1,card_w-2,card_h-2),radius=31,fill=255)
+    layers['stage'].paste(face,(side,top),face_mask)
+    draw.rounded_rectangle((side+34,top-1,side+124,top+4),radius=2,fill=(*accent,222))
+    draw = sheet('upcoming')
+    card_top,card_bottom = upcoming_card_bounds(vertical)
+    card_left,card_right = side+32,right-32
+    split=176 if vertical else 214
+    middle=(card_top+card_bottom)/2
+    draw.rounded_rectangle((card_left,card_top,card_right,card_bottom),radius=20,
+                           fill=(31,37,54,238))
+    draw.rounded_rectangle((card_left+12,card_top+11,card_left+split-12,card_bottom-11),
+                           radius=13,fill=(*accent,255))
     try:
-        font=ImageFont.truetype('C:/Windows/Fonts/segoeuib.ttf',16)
-        small=ImageFont.truetype('C:/Windows/Fonts/segoeui.ttf',17)
-        draw.text((width/2,label_y+18),'S I R A D A K İ',font=font,anchor='mm',fill=(*accent,190))
-        draw.text((110,158),'K A R A O K E   /   S T Ü D Y O',font=small,fill=(204,201,220,160))
+        font = ImageFont.truetype(str(LYRIC_FONT),21 if vertical else 24)
+        draw.text((card_left+split/2,middle),'SIRADAKİ',font=font,anchor='mm',fill=(16,19,29,255))
     except OSError:
         pass
-    draw.line((width/2-30,label_y-48,width/2+30,label_y-48),fill=(*accent,160),width=2)
-    bottom=height-110
-    draw.rounded_rectangle((90,height-200,width-90,bottom+25),radius=28,fill=(17,21,35,170),outline=(185,187,220,30),width=1)
-    image = Image.alpha_composite(image,ornaments)
-    glow=Image.new('RGBA',image.size);gd=ImageDraw.Draw(glow)
-    gd.line((width*.35,height-205,width*.65,height-205),fill=(*accent,80),width=6)
-    image=Image.alpha_composite(image,glow.filter(ImageFilter.GaussianBlur(24)))
+    draw = sheet('progress')
+    draw.rounded_rectangle((91,176,width-91,234),radius=18,fill=(17,21,34,226))
+    draw.rounded_rectangle((110,202,width-258,208),radius=3,fill=(91,103,131,255))
+    draw = sheet('phrase')
+    rail_x,rail_y = (116,1150) if vertical else (180,674)
+    draw.rounded_rectangle((rail_x,rail_y,width-rail_x,rail_y+4),radius=2,fill=(72,76,94,255))
+
+    draw = sheet('spectrum')
+    meter_bottom = 1504 if vertical else 914
+    meter_top = meter_bottom - (112 if vertical else 80)
+    draw.rounded_rectangle((side,meter_top-24,right,meter_bottom+24),
+                           radius=23,fill=(15,19,31,232))
+    draw.line((side+27,meter_top-23,right-27,meter_top-23),fill=(*accent,105),width=2)
+    for tick in range(1,5):
+        tick_x=side+(right-side)*tick/5
+        draw.line((tick_x,meter_top+4,tick_x,meter_bottom+8),fill=(62,65,81,255),width=1)
+    if layer == 'all':
+        for artwork in layers.values():
+            image = Image.alpha_composite(image,artwork)
+    elif layer != 'background':
+        image = layers[layer]
     temporary=path.with_name(path.stem+uuid.uuid4().hex+'.png')
-    image.convert('RGB').save(temporary);os.replace(temporary,path)
+    image.save(temporary);os.replace(temporary,path)
     return path

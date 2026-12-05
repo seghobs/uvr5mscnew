@@ -11,7 +11,7 @@ export type ProjectArchive = LibraryItem & {
 
 function belongsToProject(key:string, stems:string[]):boolean {
   return stems.some(stem =>
-    ['uvr-stem-settings:','uvr-history:','uvr-lyrics-draft:','uvr-video-heading:','uvr-video-cover:','uvr-alignment-language:'].some(prefix=>key===prefix+stem) ||
+    ['uvr-stem-settings:','uvr-history:','uvr-lyrics-draft:','uvr-video-heading:','uvr-video-cover:','uvr-video-design:portrait:','uvr-video-design:landscape:','uvr-alignment-language:'].some(prefix=>key===prefix+stem) ||
     ['uvr-passages-v2:','uvr-passages-v3:','uvr-lyrics-conflict:'].some(prefix=>key.startsWith(prefix+stem+':')));
 }
 

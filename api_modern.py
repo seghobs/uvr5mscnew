@@ -1,3 +1,4 @@
+from typing import Literal
 import sys
 import os
 import shutil
@@ -37,7 +38,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict
 import core
-from task_cancellation import task_cancellation, cancellable_task
+from task_cancellation import TaskCancelled, task_cancellation, cancellable_task
 
 # Stop model inference between forward calls, including batch jobs without progress.
 import torch
@@ -2688,6 +2689,31 @@ async def generate_visualizer_endpoint(req: VisualizerRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class KaraokeLayerStyle(BaseModel):
+    x: float = Field(default=0,ge=-100,le=100)
+    y: float = Field(default=0,ge=-100,le=100)
+    scale: float = Field(default=1,ge=.1,le=4)
+    rotation: float = Field(default=0,ge=-180,le=180)
+    opacity: float = Field(default=1,ge=0,le=1)
+    visible: bool = True
+    font: Literal['auto','manrope','serif','outfit','barlow','playfair','oswald','dmSans','system','mono'] = 'auto'
+    effect: Literal['none','glow','shadow','soft','fade'] = 'none'
+    color: str = Field(default='',pattern=r'^(#[0-9a-fA-F]{6})?$')
+    order: int = Field(ge=0,le=11)
+    cardStyle: Literal['theme','glass','solid','outline','bare'] = 'theme'
+    cardMotion: Literal['none','rise','zoom','pulse'] = 'none'
+    radius: Optional[float] = Field(default=None,ge=0,le=80)
+    border: Optional[float] = Field(default=None,ge=0,le=12)
+    motionDuration: Optional[float] = Field(default=None,ge=.15,le=3)
+
+
+KaraokeLayerId = Literal['background','stage','progress','title','spectrum','upcomingCard',
+                         'upcoming','phrase','active','cursor','cue','particles']
+
+
+KARAOKE_VIDEO_BITRATES = {"compact": 8_000_000, "high": 16_000_000, "maximum": 24_000_000}
+
+
 class KaraokeVideoRequest(BaseModel):
     cover_image: Optional[str] = Field(default=None,max_length=6_000_000)
     timing_file: Optional[str] = None
@@ -2699,6 +2725,50 @@ class KaraokeVideoRequest(BaseModel):
     show_header: Optional[bool] = True
     aspect_ratio: str = Field(default="16:9", pattern="^(16:9|9:16)$")
     theme: str = Field(default="gold", pattern="^(gold|neon|cyberpunk|emerald)$")
+    design: Optional[dict[KaraokeLayerId,KaraokeLayerStyle]] = Field(default_factory=dict)
+    quality: Literal["compact", "high", "maximum"] = "high"
+
+
+def _render_karaoke_scene(task_id,req,inst_path,output_path):
+    import shutil
+    import tempfile
+    chrome_choices=[shutil.which('chrome'),shutil.which('msedge')]
+    for var in ('PROGRAMFILES','PROGRAMFILES(X86)','LOCALAPPDATA'):
+        root=os.environ.get(var)
+        if root:
+            chrome_choices.extend(str(Path(root)/relative) for relative in
+                                  ('Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe'))
+    chrome=next((candidate for candidate in chrome_choices if candidate and Path(candidate).is_file()),None)
+    node,ffmpeg=shutil.which('node'),shutil.which('ffmpeg')
+    if not (chrome and node and ffmpeg):
+        raise RuntimeError('Katmanlı video için Chrome veya Edge, Node.js ve FFmpeg gerekli.')
+    song=' - '.join(value.strip() for value in (req.artist,req.title) if value and value.strip())
+    header=' • '.join(filter(None,(song,(req.header_text or '').strip()))) if req.show_header else ''
+    scene=dict(file=req.inst_file,segments=[segment.model_dump() for segment in req.segments],
+               theme=req.theme,aspectRatio=req.aspect_ratio,header=header,
+               bitrate=KARAOKE_VIDEO_BITRATES[req.quality],
+               design={key:style.model_dump() for key,style in req.design.items()})
+    script=Path(__file__).resolve().parent/'frontend/scripts/render-karaoke-scene.mjs'
+    with tempfile.TemporaryDirectory(prefix='uvr-scene-') as folder:
+        folder=Path(folder)
+        config=folder/'job.json'
+        config.write_text(json.dumps(dict(scene=scene,chrome=chrome,ffmpeg=ffmpeg,
+                                         audio=str(inst_path.resolve()),output=str(output_path.resolve()))),encoding='utf-8')
+        log=folder/'render-error.log'
+        with log.open('wb') as errors:
+            with subprocess.Popen([node,str(script),str(config)],stdout=subprocess.PIPE,stderr=errors,
+                                  encoding='utf-8',creationflags=SUBPROCESS_FLAGS) as process:
+                for line in process.stdout:
+                    try:progress=float(line.strip())
+                    except ValueError:continue
+                    _update_task(task_id,status='processing',message='GPU · 1080p60 video işleniyor…',progress=.15+.8*progress)
+                code=process.wait()
+        task_cancellation.checkpoint()
+        if code:
+            details=log.read_text(encoding='utf-8',errors='replace').strip()
+            if 'out of memory' in details.lower():
+                raise RuntimeError('Video işlenirken bellek tükendi. MP4 kaydedilemedi.')
+            raise RuntimeError(details[:650] or 'Katmanlı video oluşturulamadı. MP4 kaydedilemedi.')
 
 @cancellable_task
 def run_karaoke_video_task(task_id: str, req_data: dict):
@@ -2716,6 +2786,20 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
         issues = render_timing_issues([s.model_dump() for s in req.segments])
         if issues:
             raise ValueError(" / ".join(issues[:5]))
+        if req.design is not None:
+            from urllib.parse import quote
+            from video_filename import reserve_video_path
+            from video_cover import attach_cover
+            reserved_video=reserve_video_path(OUTPUT_DIR,artist=req.artist,title=req.title,
+                                              label=req.header_text,fallback=Path(req.inst_file).stem)
+            _render_karaoke_scene(task_id,req,inst_path,reserved_video)
+            with task_cancellation.commit():
+                attach_cover(reserved_video,req.cover_image)
+                name=reserved_video.name
+                _update_task(task_id,status='completed',progress=1.0,
+                             message='Katmanlı karaoke videosu hazır.',video_file=name,
+                             download_url=f'/output/{quote(name,safe="")}')
+            return
         
         is_vertical = req.aspect_ratio == "9:16"
         res_x, res_y = (1080, 1920) if is_vertical else (1920, 1080)
@@ -2749,12 +2833,12 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
         to_ass_time = ass_time
 
         # 16:9 / 9:16 Optimized typography and line spacing
-        font_size_active = 70 if is_vertical else 76
-        font_size_upcoming = 34 if is_vertical else 30
+        font_size_active = 82 if is_vertical else 104
+        font_size_upcoming = 46 if is_vertical else 52
         margin_v_active = 860 if is_vertical else 420
         margin_v_upcoming = 700 if is_vertical else 310
         x_center = res_x // 2
-        y_active = 1010 if is_vertical else 550
+        y_active = 1038 if is_vertical else 592
         y_upcoming = 830 if is_vertical else 390
 
         ass_lines = [
@@ -2769,8 +2853,8 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             f"Style: Title, Segoe UI, 32, &H00FFFFFF, &H00000000, &H00000000, &H80000000, -1, 0, 0, 0, 100, 100, 1, 0, 1, 0, 0, 7, 110, 110, 85, 1",
             f"Style: BreakNotice, Arial, 44, {break_color}, &H00000000, &H00000000, &H90000000, -1, 1, 0, 0, 100, 100, 2, 0, 1, 4, 3, 2, 80, 80, {margin_v_active}, 1",
             f"Style: BreathCue, Arial, 32, &H00A8FFB2, &H00000000, &H00000000, &H90000000, -1, 0, 0, 0, 100, 100, 2, 0, 1, 3, 2, 2, 80, 80, {margin_v_active + 70}, 1",
-            f"Style: Active, Segoe UI, {font_size_active}, {primary_color}, &H00FFFFFF, &H00000000, &H90000000, -1, 0, 0, 0, 100, 100, 0, 0, 1, 1, 0, 2, 120, 120, {margin_v_active}, 1",
-            f"Style: Upcoming, Segoe UI, {font_size_upcoming}, &H009C9595, &H00000000, &H00000000, &H80000000, 0, 0, 0, 0, 100, 100, 0, 0, 1, 0, 0, 2, 120, 120, {margin_v_upcoming}, 1",
+            f"Style: Active, Manrope ExtraBold, {font_size_active}, {primary_color}, &H00FFFFFF, &H00000000, &H90000000, 0, 0, 0, 0, 100, 100, 0, 0, 1, 1, 0, 2, 120, 120, {margin_v_active}, 1",
+            f"Style: Upcoming, Manrope ExtraBold, {font_size_upcoming}, &H00E9E2DC, &H00000000, &H00000000, &H80000000, 0, 0, 0, 0, 100, 100, 0, 0, 1, 1, 0, 2, 120, 120, {margin_v_upcoming}, 1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
@@ -2792,9 +2876,10 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
                 title_text = parts[0]
             else:
                 title_text = ""
-            title_text = escape_ass(title_text)
             if title_text:
-                ass_lines.append(f"Dialogue: 0,0:00:00.00,1:00:00.00,Title,,0,0,0,,{title_text}")
+                from karaoke_design import cover_title_events
+                import soundfile as sf
+                ass_lines.extend(cover_title_events(title_text,res_x,sf.info(str(inst_path)).duration,req.theme))
 
         segments_to_use = req.segments
         if (not segments_to_use or len(segments_to_use) == 0):
@@ -2811,16 +2896,23 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
         for solo_start,solo_end in solo_windows([s.model_dump() for s in segments_to_use],sf.info(str(inst_path)).duration):
             ass_lines.append(f"Dialogue: 0,{to_ass_time(solo_start)},{to_ass_time(solo_end)},BreakNotice,,0,0,0,,{{\\pos({x_center}, {y_active})}}Solo...")
 
-        if segments_to_use and segments_to_use[0].start >= 1.5 and not is_music_label(segments_to_use[0].text):
+        from karaoke_design import ROW_ENTRY_LEAD, upcoming_tags
+        if segments_to_use and segments_to_use[0].start > ROW_ENTRY_LEAD and not is_music_label(segments_to_use[0].text):
             from karaoke_design import lead_cue_events
             first_seg = segments_to_use[0]
             ass_lines.extend(lead_cue_events(0,first_seg.start,res_x,y_upcoming,req.theme))
             first_text = escape_ass(first_seg.text.strip())
             if first_text:
-                ass_lines.append(f"Dialogue: 0,0:00:00.00,{to_ass_time(max(0,first_seg.start-.48))},Upcoming,,0,0,0,,{{\\pos({x_center}, {y_upcoming})}}{first_text}")
+                tags = upcoming_tags(first_seg.text.strip(),res_x,font_size_upcoming)
+                ass_lines.append(f"Dialogue: 0,0:00:00.00,{to_ass_time(max(0,first_seg.start-ROW_ENTRY_LEAD))},Upcoming,,0,0,0,,{tags}{first_text}")
 
         from karaoke_design import prepare_word_geometry
         word_geometries=prepare_word_geometry([s.model_dump() for s in segments_to_use],res_x,res_y,y_active,font_size_active)
+        from karaoke_design import row_motion
+        motions=[row_motion(seg.model_dump(),idx==len(segments_to_use)-1,
+                            segments_to_use[idx+1].start if idx+1<len(segments_to_use) else float('inf'),
+                            segments_to_use[idx-1].end if idx else 0)
+                 for idx,seg in enumerate(segments_to_use)]
         for idx, seg in enumerate(segments_to_use):
             raw_text = escape_ass(seg.text.strip())
             if not raw_text:
@@ -2836,9 +2928,14 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             else:
                 active_anim = f"{{\\pos({x_center}, {y_active})\\fad(0, 200)}}"
 
-            from karaoke_design import gradient_masks,soft_word_events,row_motion,lead_cue_events
-            motion=row_motion(seg.model_dump(),idx==len(segments_to_use)-1,segments_to_use[idx+1].start if idx+1<len(segments_to_use) else float('inf'))
-            soft=soft_word_events(seg.model_dump(),act_end_sec,res_x,res_y,y_active,font_size_active,req.theme,motion=motion,geometry=word_geometries[idx])
+            from karaoke_design import gradient_masks,soft_word_events,lead_cue_events
+            motion=motions[idx]
+            music=is_music_label(seg.text)
+            soft=([] if music else soft_word_events(seg.model_dump(),act_end_sec,res_x,res_y,y_active,font_size_active,req.theme,motion=motion,geometry=word_geometries[idx]))
+            if music:
+                solo_end=min(act_end_sec,segments_to_use[idx+1].start-3) if idx+1<len(segments_to_use) else act_end_sec
+                if solo_end>seg.start:
+                    ass_lines.append(f"Dialogue: 0,{st},{to_ass_time(solo_end)},BreakNotice,,0,0,0,,{{\\pos({x_center},{y_active})}}Enstrümantal ara")
             masks = gradient_masks(req.theme, res_x, res_y, y_active, font_size_active) if seg.words else ['']
             if soft is not None:
                 ass_lines.extend(soft)
@@ -2849,8 +2946,9 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
                 next_seg = segments_to_use[idx + 1]
                 next_text = escape_ass(next_seg.text.strip())
                 if next_text and next_seg.start > seg.start and not is_music_label(next_seg.text):
-                    ass_lines.extend(lead_cue_events(seg.start,next_seg.start,res_x,y_upcoming,req.theme))
-                    ass_lines.append(f"Dialogue: 0,{st},{to_ass_time(max(seg.start,next_seg.start-.48))},Upcoming,,0,0,0,,{{\\pos({x_center}, {y_upcoming})}}{next_text}")
+                    ass_lines.extend(lead_cue_events(seg.start if music else seg.end,next_seg.start,res_x,y_upcoming,req.theme))
+                    tags = upcoming_tags(next_seg.text.strip(),res_x,font_size_upcoming)
+                    ass_lines.append(f"Dialogue: 0,{st},{to_ass_time(motions[idx+1]['enter'])},Upcoming,,0,0,0,,{tags}{next_text}")
 
         from karaoke_design import ambient_events, progress_events
         import soundfile as sf
@@ -2873,7 +2971,7 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
         backdrop = studio_background(OUTPUT_DIR, req.theme, is_vertical)
         freq_w = 840 if is_vertical else 1600
         freq_h = 112 if is_vertical else 80
-        freq_y = 1720 if is_vertical else 904
+        freq_y = 1392 if is_vertical else 834
 
         from karaoke_spectrum import velocity_filter
         filter_complex = (
@@ -2881,7 +2979,7 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             f"[soft]gblur=sigma=7[glow];[glow][sharp]overlay=0:0[freqs];"
             f"[1:v]fps=60,format=rgba[stage];"
             f"[stage][freqs]overlay=(W-w)/2:{freq_y}:shortest=1[v_raw];"
-            f"[v_raw]subtitles=filename={ass_filename}[v]"
+            f"[v_raw]subtitles=filename={ass_filename}:fontsdir=../frontend/public/karaoke-fonts[v]"
         )
 
         _update_task(task_id, status="processing", message="FFmpeg 1080p Video Render Ediliyor...", progress=0.3)
@@ -2893,10 +2991,11 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             "-filter_complex", filter_complex,
             "-map", "[v]",
             "-map", "0:a",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-threads", "0",
-            "-crf", "22",
+            "-c:v", "h264_nvenc",
+            "-preset", "p4",
+            "-rc", "vbr",
+            "-cq", "22",
+            "-b:v", "0",
             "-r", "60",
             "-profile:v", "main",
             "-level:v", "4.2",
@@ -2928,6 +3027,10 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             video_file=out_video_name,
             download_url=f"/output/{quote(out_video_name, safe='')}"
         )
+    except TaskCancelled:
+        if reserved_video is not None:
+            reserved_video.unlink(missing_ok=True)
+        raise
     except Exception as e:
         if reserved_video is not None:
             try:
@@ -2951,9 +3054,9 @@ async def generate_karaoke_video_endpoint(req: KaraokeVideoRequest, background_t
 
 
 @app.get('/api/karaoke/background')
-def karaoke_background(theme: str = 'gold', vertical: bool = False):
+def karaoke_background(theme: str = 'gold', vertical: bool = False, layer: Literal['all','background','stage','upcoming','progress','phrase','spectrum'] = 'all'):
     from karaoke_design import studio_background
-    return FileResponse(studio_background(OUTPUT_DIR, theme, vertical), media_type='image/png')
+    return FileResponse(studio_background(OUTPUT_DIR, theme, vertical, layer), media_type='image/png')
 
 @app.api_route("/clear_memory", methods=["GET", "POST", "OPTIONS"])
 async def clear_memory_endpoint():

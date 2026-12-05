@@ -259,16 +259,31 @@ export function rowDisplayEnd(row:LyricSegment,last:boolean,nextStart=Infinity):
 }
 
 /** Presentation moves around the acoustic clock; it never delays that clock. */
-export function rowMotion(row:LyricSegment,last:boolean,nextStart=Infinity) {
-  const enter=Math.max(0,row.start-.48);
-  const leave=Math.max(row.start,Math.min(row.end+(isInstrumentalText(row.text)?0:last?2:.35),nextStart)-.48);
-  const fade=Math.max(row.end,leave+.48);
-  return {enter,leave,fade,end:fade+.36};
+export function rowMotion(row:LyricSegment,last:boolean,nextStart=Infinity,previousEnd=0) {
+  const enter=Math.min(row.start,Math.max(previousEnd?previousEnd+.18:0,row.start-.85));
+  const settled=Math.max(enter,row.start-.37);
+  const nextEnter=Math.min(nextStart,Math.max(row.end+.18,nextStart-.85));
+  const end=Math.min(nextEnter,row.end+(isInstrumentalText(row.text)?0:last?2:.48));
+  const leave=Math.min(row.end,end);
+  const fade=Math.max(leave,end-.36);
+  return {enter,settled,leave,fade,end};
 }
 
 export function rowPose(row:LyricSegment,motion:ReturnType<typeof rowMotion>,time:number) {
   if(time<motion.enter||time>=motion.end)return null;
-  if(time<row.start){const p=(time-motion.enter)/Math.max(.001,row.start-motion.enter);return {offset:p-1,opacity:Math.min(1,p*2),scale:.4+.6*p};}
+  if(time<row.start){const p=motion.settled<=motion.enter?1:Math.min(1,(time-motion.enter)/(motion.settled-motion.enter));return {offset:p-1,opacity:1,scale:.65+.35*p**1.5};}
   const p=Math.max(0,Math.min(1,(time-motion.leave)/.48));
-  return {offset:p,opacity:time<motion.fade?1:Math.max(0,1-(time-motion.fade)/.36),scale:1-.35*Math.max(0,Math.min(1,(time-Math.max(row.end,motion.leave))/.48))};
+  return {offset:p,opacity:time<motion.fade?1:Math.max(0,1-(time-motion.fade)/Math.max(.01,motion.end-motion.fade)),scale:1-.35*p};
+}
+
+/** Keep the visual handoff independent of the first sung syllable. */
+export function rowHandoffStart(start:number,previousStart=0):number {
+  return Math.min(start,Math.max(0,previousStart,start-.56));
+}
+
+export function rowHandoffProgress(start:number,previousStart:number,time:number):number {
+  const enter=rowHandoffStart(start,previousStart);
+  if(start<=enter)return time<start?0:1;
+  const p=Math.max(0,Math.min(1,(time-enter)/(start-enter)));
+  return p*p*(3-2*p);
 }

@@ -403,6 +403,8 @@ export const api = {
       show_header?: boolean;
       aspect_ratio?: '16:9' | '9:16';
       theme?: 'gold' | 'neon' | 'cyberpunk' | 'emerald';
+      design?: import('./karaoke-design').KaraokeDesign;
+      quality?: 'compact' | 'high' | 'maximum';
     },
     onProgress?: (message: string, progress: number) => void
   ): Promise<{ status: string; video_file: string; download_url: string }> {

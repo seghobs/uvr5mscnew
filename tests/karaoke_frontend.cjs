@@ -10,6 +10,15 @@ function load(file, extras = {}) {
 }
 
 async function main() {
+  const {pickKaraokeLayer}=load('frontend/src/lib/karaoke-design.ts');
+  const offset=(dx,dy)=>({inverse:()=>({transformPoint:({x,y})=>({x:x-dx,y:y-dy})})});
+  const stack=[
+    {id:'stage',box:[0,0,300,200],matrix:offset(0,0)},
+    {id:'active',box:[40,30,110,40],matrix:offset(100,20)},
+  ];
+  assert.equal(pickKaraokeLayer(stack,160,65),'active');
+  assert.equal(pickKaraokeLayer(stack,50,50),'stage');
+  assert.equal(pickKaraokeLayer(stack,301,201),undefined);
   const spectrum=load('frontend/src/lib/karaoke-spectrum.ts');
   for(const rate of [44100,48000]) {
     const bins=new Float32Array(1024).fill(-Infinity);
@@ -27,6 +36,12 @@ async function main() {
     }
   }
   const timing = load('frontend/src/lib/karaoke-timing.ts');
+  assert.equal(timing.rowHandoffStart(10,8),9.44);
+  assert.equal(timing.rowHandoffProgress(10,8,9.44),0);
+  assert.ok(Math.abs(timing.rowHandoffProgress(10,8,9.72)-.5)<1e-8);
+  assert.equal(timing.rowHandoffProgress(10,8,10),1);
+  assert.equal(timing.rowHandoffStart(10,9.8),9.8);
+  assert.ok(timing.rowHandoffProgress(10,9.8,9.9)>.45);
   const sung={word:'KARA',start:1,end:4,timing_source:'ctc',syllables:[{text:'ka',start:1,end:1.2,score:.9},{text:'ra',start:2,end:4,score:.9}]};
   assert.equal(timing.wordFill(sung,1.5),.5,'fill must pause in a measured syllable gap');
   assert.equal(timing.wordFill(sung,1.9),.5);
@@ -47,11 +62,13 @@ async function main() {
   assert.equal(JSON.stringify(timing.importProject(timing.serializeProject([inferredRow]))[0].words[0]),JSON.stringify(inferred));
   const handoff={start:160.98,end:163.78,text:'GÖNÜL',words:[{word:'GÖNÜL',start:160.98,end:161.52,timing_source:'ctc'}]};
   const motion=timing.rowMotion(handoff,true);
-  assert.ok(Math.abs(motion.enter-160.50)<1e-8);
+  assert.ok(Math.abs(motion.enter-160.13)<1e-8);
   assert.equal(timing.rowPose(handoff,motion,160.98).offset,0);
   assert.equal(timing.rowPose(handoff,motion,160.98).opacity,1);
   assert.equal(timing.wordFillWithNeighbors(handoff.words[0],160.90),0);
-  assert.ok(timing.rowPose(handoff,motion,160.85).offset<0);
+  assert.ok(timing.rowPose(handoff,motion,160.3).offset<0);
+  assert.equal(timing.rowPose(handoff,motion,160.65).offset,0);
+  assert.equal(timing.rowPose(handoff,motion,160.65).scale,1);
   assert.equal(timing.rowPose(handoff,motion,motion.end),null);
   assert.equal(timing.rowPose(handoff,motion,handoff.end-.01).scale,1);
   assert.ok(timing.rowPose(handoff,motion,Math.max(handoff.end,motion.leave)+.24).scale<1);

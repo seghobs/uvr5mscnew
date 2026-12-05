@@ -66,9 +66,52 @@ class LayoutTests(unittest.TestCase):
 
     def test_preparation_cue_does_not_touch_word_onsets(self):
         events=lead_cue_events(10,20,1920,390,'gold')
-        self.assertIn('0:00:17.00,0:00:19.52',events[0])
-        self.assertEqual(sum('HAZIRLAN' in e for e in events),3)
+        self.assertIn('0:00:17.00,0:00:19.15',events[0])
+        self.assertIn(r'\move(794,488,794,476,0,180)',events[0])
+        self.assertEqual(sum(event.endswith(('03','02','01')) for event in events),3)
+        self.assertEqual(sum('VOKAL GİRİŞİ' in event for event in events),1)
         self.assertEqual(lead_cue_events(19.8,20,1920,390,'gold'),[])
+
+    def test_word_cursor_follows_confirmed_timing_only(self):
+        row={'start':1,'end':3,'text':'BİZİ ANLAR','words':[
+            {'word':'BİZİ','start':1,'end':2,'timing_source':'ctc'},
+            {'word':'ANLAR','start':2,'end':3,'timing_source':'ctc','needs_review':True}]}
+        geometry={'boxes':[[790,920],[950,1130]],'ink_top':480,'ink_bottom':543,'scale':1}
+        events=soft_word_events(row,4,1920,1080,550,76,'neon',row_motion(row,last=True),geometry)
+        if events is None:self.skipTest('Windows Segoe font required')
+        cursors=[event for event in events if event.startswith('Dialogue: 4,')]
+        self.assertEqual(len(cursors),1)
+        self.assertIn('0:00:01.00,0:00:02.00',cursors[0])
+        self.assertIn(r'\move(790,560.00,920,560.00,0,1000)',cursors[0])
+        meter=next(event for event in events if event.startswith('Dialogue: 3,'))
+        self.assertIn('0:00:01.00,0:00:03.00',meter)
+        self.assertIn(r'\t(0,2000,\clip(180,674,1740,678))',meter)
+
+    def test_long_lyrics_fit_the_card_in_both_formats(self):
+        from karaoke_design import lyric_width, prepare_word_geometry, upcoming_tags
+        text='LA-LAL-LA-LEY, LA-LAL-LA-LEY, LA-LA-LAL-LA'
+        row={'text':text,'words':[{'word':word} for word in text.split()]}
+        for width,height,baseline,size in ((1920,1080,592,104),(1080,1920,1038,82)):
+            geometry=prepare_word_geometry([row],width,height,baseline,size)[0]
+            if geometry is None:
+                self.skipTest('Windows Segoe font required')
+            side=68 if width==1080 else 94
+            self.assertLess(lyric_width(width),width-2*side)
+            self.assertGreaterEqual(geometry['boxes'][0][0],side+24)
+            self.assertLessEqual(geometry['boxes'][-1][1],width-side-24)
+            tags=upcoming_tags(text,width,52)
+            self.assertIn(r'\q2\fscx',tags)
+            self.assertIn(r'\an5\move(627,810.5,627,818.5,0,200)' if width==1080
+                          else r'\an5\move(1066,365.5,1066,373.5,0,200)',tags)
+
+    def test_title_reveals_once_and_stays_for_the_full_video(self):
+        from karaoke_design import cover_title_events
+        events=cover_title_events('Kürşat Gürel - Bir Gülüşü Var • Karaoke',1920,66,'gold')
+        self.assertEqual(len(events),3)
+        self.assertTrue(all(event.startswith('Dialogue: 0,0:00:00.00,0:01:06.00') for event in events))
+        self.assertIn(r'\t(0,420,0.55,',events[0])
+        self.assertIn(r'\move(117,101,117,76,140,920)',events[1])
+        self.assertIn(r'\move(117,55,117,44,85,570)',events[2])
 
     def test_handoff_enters_before_voice_and_preserves_word_clock(self):
         import copy
@@ -76,15 +119,23 @@ class LayoutTests(unittest.TestCase):
         new={'start':160.98,'end':163.78,'text':'GÖNÜL','words':[{'word':'GÖNÜL','start':160.98,'end':161.52,'timing_source':'ctc'}]}
         original=copy.deepcopy(new)
         motion=row_motion(new)
-        self.assertAlmostEqual(motion['enter'],160.50)
-        self.assertGreater(row_motion(old,next_start=new['start'])['end'],new['start'])
+        self.assertAlmostEqual(motion['enter'],160.13)
+        self.assertAlmostEqual(motion['settled'],160.61)
+        old_motion=row_motion(old,next_start=new['start'])
+        new_motion=row_motion(new,previous_end=old['end'])
+        self.assertEqual(old_motion['end'],new_motion['enter'])
+        self.assertAlmostEqual(old_motion['leave'],old['end'])
         events=soft_word_events(new,164,1920,1080,550,76,'neon',motion)
         self.assertEqual(new,original)
         if events is None:self.skipTest('Windows Segoe font required')
-        self.assertIn('0:02:40.50,0:02:40.98',events[0])
+        self.assertIn('0:02:40.13,0:02:40.98',events[0])
+        self.assertEqual(sum(event.split(',')[3]=='Upcoming' for event in events),0)
+        self.assertAlmostEqual(row_motion(new, previous_end=160.6)['enter'],160.78)
         self.assertIn(r'\move(960.0,390,960.0,550,0,480)',events[0])
+        self.assertNotIn(r'\b0',events[0])
+        self.assertIn(r'\t(0,480,1.5,\fs76)',events[0])
         self.assertTrue(any(event.startswith('Dialogue: 2,0:02:40.98,') for event in events))
-        self.assertFalse(any(event.startswith('Dialogue: 2,0:02:40.50,') for event in events))
+        self.assertFalse(any(event.startswith('Dialogue: 2,0:02:40.13,') for event in events))
 
     def test_heading_is_saved_with_its_song_project(self):
         from local_projects import ProjectStore

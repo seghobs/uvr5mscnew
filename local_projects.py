@@ -15,6 +15,8 @@ class ProjectStore:
 
     @staticmethod
     def identity(key):
+        if key.startswith(('uvr-video-design:portrait:','uvr-video-design:landscape:')):
+            return key.split(':',2)[2]
         if key.startswith('uvr-lyrics-conflict:'):
             return key[len('uvr-lyrics-conflict:'):].rsplit(':',1)[0]
         if key.startswith('uvr-passages-v3:'):
