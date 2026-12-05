@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -104,16 +105,55 @@ async function openPage(index){
 }
 
 let audioEncoder,muxer;
+const hash=data=>createHash('sha256').update(data).digest('hex');
+async function readChecked(path){
+  if(!path)return null;
+  try{
+    const record=await readFile(path);
+    const data=record.subarray(64);
+    return data.length&&hash(data)===record.subarray(0,64).toString('ascii')?data:null;
+  }catch{return null;}
+}
+async function saveChecked(path,data){
+  if(!path)return;
+  const temporary=`${path}.${randomUUID()}.tmp`;
+  try{
+    await mkdir(config.blockCache,{recursive:true});
+    await writeFile(temporary,Buffer.concat([Buffer.from(hash(data)),data]));
+    await rename(temporary,path);
+  }catch{
+    await rm(temporary,{force:true}).catch(()=>{});
+  }
+}
 try {
   const audio=join(directory,'audio.m4a');
-  audioEncoder=ffmpeg(['-i',config.audio,'-map','0:a:0','-c:a','aac','-b:a','320k',audio],['ignore','ignore','inherit']);
-  const firstPage=openPage(0);
-  // Independent browser processes can rasterize separate portions of the same scene concurrently.
-  const secondPage=firstPage.then(page=>page.frames>=3600?openPage(1):null);
-  secondPage.catch(()=>{});
-  const first=await firstPage;
-  const frames=first.frames;
-  const boundary=frames>=3600?Math.floor(frames/240)*120:frames;
+  const cachedAudio=config.blockCache?join(config.blockCache,'audio.bin'):null;
+  const prepareAudio=async()=>{
+    const found=await readChecked(cachedAudio);
+    if(found){
+      if(!config.prepareOnly)await writeFile(audio,found);
+      return;
+    }
+    audioEncoder=ffmpeg(['-i',config.audio,'-map','0:a:0','-c:a','aac','-b:a','320k',audio],['ignore','ignore','inherit']);
+    await audioEncoder.done;
+    if(cachedAudio)await saveChecked(cachedAudio,await readFile(audio));
+  };
+  const audioReady=prepareAudio();
+  audioReady.catch(()=>{});
+  let firstPage;
+  const getFirstPage=()=>firstPage??=openPage(0);
+  const planPath=config.blockCache?join(config.blockCache,`plan-${hash(JSON.stringify(config.scene.segments))}.bin`):null;
+  const existingPlan=await readChecked(planPath);
+  let plan;
+  if(existingPlan){
+    try{plan=JSON.parse(existingPlan.toString('utf8'));}catch{}
+  }
+  if(!plan){
+    const page=await getFirstPage();
+    plan={frames:page.frames,blocks:await page.evaluate('window.planKaraokeBlocks()')};
+    await saveChecked(planPath,Buffer.from(JSON.stringify(plan)));
+  }
+  const {frames,blocks}=plan;
   let submitted=0;
   async function encodeRange(page,start,stop,filename){
     const output=await open(filename,'w');
@@ -128,13 +168,39 @@ try {
     }finally{await output.close();}
     return filename;
   }
-  const firstFile=encodeRange(first,0,boundary,join(directory,'first.h264'));
-  const secondFile=secondPage.then(page=>{
-    if(!page)return null;
+  const paths=[];
+  const missing=[];
+  let boundary=0;
+  for(const [index,block] of blocks.entries()){
+    if(block.start!==boundary||block.end<=block.start||block.end>frames||!/^[a-f0-9]{64}$/.test(block.digest)){
+      throw new Error('Karaoke kare planı geçersiz.');
+    }
+    boundary=block.end;
+    const filename=join(directory,`block-${index}.h264`);
+    paths.push({filename,start:0});
+    const cached=config.blockCache?join(config.blockCache,`${block.start}-${block.end}-${block.digest}.bin`):null;
+    if(await readChecked(cached)){
+      paths[index]={filename:cached,start:64};
+      submitted+=block.end-block.start;
+      continue;
+    }
+    missing.push({...block,filename,cached});
+  }
+  if(boundary!==frames)throw new Error('Karaoke kare planı eksik.');
+  console.log((.99*submitted/frames).toFixed(5));
+  async function renderMissing(page){
     if(page.frames!==frames)throw new Error('Çizim işlemlerinin ses süreleri eşleşmiyor.');
-    return encodeRange(page,boundary,frames,join(directory,'second.h264'));
-  });
-  const [firstPath,secondPath]=await Promise.all([firstFile,secondFile,audioEncoder.done]);
+    while(missing.length){
+      const {start,end,filename,cached}=missing.shift();
+      await encodeRange(page,start,end,filename);
+      if(cached)await saveChecked(cached,await readFile(filename));
+    }
+  }
+  const secondPage=missing.length>=3&&frames>=3600?openPage(1):null;
+  await Promise.all([missing.length?getFirstPage().then(renderMissing):null,secondPage?.then(renderMissing),audioReady]);
+  if(config.prepareOnly){
+    console.log('1.00000');
+  }else{
   muxer=ffmpeg([
     '-f','h264','-framerate','60','-i','pipe:0','-i',audio,'-map','0:v','-map','1:a','-c','copy',
     // Each range starts on an IDR frame. Assign one continuous 60 FPS timeline across ranges.
@@ -142,11 +208,11 @@ try {
     '-movflags','+faststart',config.output,
   ],['pipe','ignore','inherit']);
   async function* orderedVideo(){
-    yield* createReadStream(firstPath);
-    if(secondPath)yield* createReadStream(secondPath);
+    for(const {filename,start} of paths)yield* createReadStream(filename,{start});
   }
   await Promise.all([pipeline(orderedVideo(),muxer.process.stdin),muxer.done]);
   console.log('1.00000');
+  }
 }finally{
   for(const socket of sockets)socket.close();
   for(const worker of [audioEncoder,muxer])if(worker?.process.exitCode===null)worker.process.kill();

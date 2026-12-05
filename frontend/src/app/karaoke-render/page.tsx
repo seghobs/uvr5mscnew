@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useRef} from 'react';
-import {createKaraokeFrameRenderer,loadKaraokeArtwork,loadKaraokeFonts} from '@/lib/karaoke-frame';
+import {createKaraokeFrameRenderer,karaokeBlockPlan,loadKaraokeArtwork,loadKaraokeFonts} from '@/lib/karaoke-frame';
 import {loadKaraokeSpectrum} from '@/lib/karaoke-spectrum';
 import type {KaraokeDesign} from '@/lib/karaoke-design';
 import type {LyricSegment} from '@/lib/types';
@@ -25,6 +25,7 @@ export default function KaraokeRenderPage(){
     const entry=window as Window&{
       prepareKaraoke?:(scene:Scene)=>Promise<number>;
       encodeKaraokeBatch?:(first:number,last:number,final:boolean)=>Promise<string>;
+      planKaraokeBlocks?:()=>ReturnType<typeof karaokeBlockPlan>;
     };
     let encoder:VideoEncoder|undefined;
     entry.prepareKaraoke=async scene=>{
@@ -35,6 +36,7 @@ export default function KaraokeRenderPage(){
       // The renderer paints an opaque background before compositing any layer.
       surface.getContext('2d',{alpha:false});
       const draw=createKaraokeFrameRenderer(surface,scene.segments,scene.theme,scene.aspectRatio,scene.header,meter.duration);
+      entry.planKaraokeBlocks=()=>karaokeBlockPlan(scene.segments,meter.duration);
       draw(0,meter.levels(0),assets,false,scene.design);
       const config:VideoEncoderConfig={
         codec:'avc1.64002a',width:surface.width,height:surface.height,framerate:fps,
@@ -45,27 +47,36 @@ export default function KaraokeRenderPage(){
         throw new Error('1080p60 WebCodecs H.264 donanım kodlaması kullanılamıyor.');
       }
       let failure:DOMException|undefined;
+      let wakeEncoderWaiter:(()=>void)|undefined;
       let encodedFrames=0;
       let submittedFrames=0;
       const total=Math.ceil(meter.duration*fps);
       const chunks:Uint8Array<ArrayBuffer>[]=[];
-      const videoEncoder=new VideoEncoder({
+      const makeEncoder=()=>{
+        encodedFrames=0;
+        submittedFrames=0;
+        const videoEncoder=new VideoEncoder({
         output:chunk=>{
           encodedFrames++;
           const bytes=new Uint8Array(chunk.byteLength);
           chunk.copyTo(bytes);
           chunks.push(bytes);
         },
-        error:error=>{failure=error;},
-      });
-      encoder=videoEncoder;
-      videoEncoder.configure(config);
+        error:error=>{failure=error;wakeEncoderWaiter?.();},
+        });
+        videoEncoder.ondequeue=()=>wakeEncoderWaiter?.();
+        videoEncoder.configure(config);
+        return videoEncoder;
+      };
       entry.encodeKaraokeBatch=async (first,last,final)=>{
         if(first<0||last>total||first>=last)throw new Error('Geçersiz kare aralığı.');
+        if(failure)throw failure;
+        const videoEncoder=encoder??=makeEncoder();
         for(let index=first;index<last;index++){
           while(videoEncoder.encodeQueueSize>=8){
-            await new Promise(resolve=>setTimeout(resolve,1));
             if(failure)throw failure;
+            await new Promise<void>(resolve=>{wakeEncoderWaiter=resolve;});
+            wakeEncoderWaiter=undefined;
           }
           if(failure)throw failure;
           const time=index/fps;
@@ -81,6 +92,7 @@ export default function KaraokeRenderPage(){
         if(final){
           await videoEncoder.flush();
           videoEncoder.close();
+          encoder=undefined;
           if(encodedFrames!==submittedFrames){
             throw new Error(`WebCodecs eksik kare üretti (${encodedFrames}/${submittedFrames}).`);
           }
@@ -94,6 +106,7 @@ export default function KaraokeRenderPage(){
       if(encoder&&encoder.state!=='closed')encoder.close();
       delete entry.prepareKaraoke;
       delete entry.encodeKaraokeBatch;
+      delete entry.planKaraokeBlocks;
     };
   },[]);
   return <canvas ref={canvas} />;

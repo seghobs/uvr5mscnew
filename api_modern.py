@@ -2727,6 +2727,7 @@ class KaraokeVideoRequest(BaseModel):
     theme: str = Field(default="gold", pattern="^(gold|neon|cyberpunk|emerald)$")
     design: Optional[dict[KaraokeLayerId,KaraokeLayerStyle]] = Field(default_factory=dict)
     quality: Literal["compact", "high", "maximum"] = "high"
+    prepare_only: bool = False
 
 
 def _render_karaoke_scene(task_id,req,inst_path,output_path):
@@ -2749,11 +2750,16 @@ def _render_karaoke_scene(task_id,req,inst_path,output_path):
                bitrate=KARAOKE_VIDEO_BITRATES[req.quality],
                design={key:style.model_dump() for key,style in req.design.items()})
     script=Path(__file__).resolve().parent/'frontend/scripts/render-karaoke-scene.mjs'
+    from karaoke_render_cache import render_cache_key
+    root=script.parents[2]
+    block_key=render_cache_key(root,inst_path,{k:v for k,v in scene.items() if k!='segments'})
+    block_cache=str(root/'cache'/'karaoke_blocks'/block_key) if block_key else None
     with tempfile.TemporaryDirectory(prefix='uvr-scene-') as folder:
         folder=Path(folder)
         config=folder/'job.json'
         config.write_text(json.dumps(dict(scene=scene,chrome=chrome,ffmpeg=ffmpeg,
-                                         audio=str(inst_path.resolve()),output=str(output_path.resolve()))),encoding='utf-8')
+                                         audio=str(inst_path.resolve()),output=str(output_path.resolve()) if output_path else None,
+                                         prepareOnly=req.prepare_only,blockCache=block_cache)),encoding='utf-8')
         log=folder/'render-error.log'
         with log.open('wb') as errors:
             with subprocess.Popen([node,str(script),str(config)],stdout=subprocess.PIPE,stderr=errors,
@@ -2790,11 +2796,28 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             from urllib.parse import quote
             from video_filename import reserve_video_path
             from video_cover import attach_cover
+            from karaoke_render_cache import find_cached_video, remember_video, render_cache_key
+            root = Path(__file__).resolve().parent
+            cache = root / 'cache' / 'karaoke_exports'
+            if req.prepare_only:
+                _render_karaoke_scene(task_id,req,inst_path,None)
+                _update_task(task_id,status='completed',progress=1.0,message='Video bölümleri hazır.')
+                return
+            key = render_cache_key(root, inst_path, req.model_dump())
+            cached_video = find_cached_video(cache, OUTPUT_DIR, key)
+            if cached_video is not None:
+                with task_cancellation.commit():
+                    name = cached_video.name
+                    _update_task(task_id,status='completed',progress=1.0,
+                                 message='Aynı video yeniden kodlanmadan hazır.',video_file=name,
+                                 download_url=f'/output/{quote(name,safe="")}')
+                return
             reserved_video=reserve_video_path(OUTPUT_DIR,artist=req.artist,title=req.title,
                                               label=req.header_text,fallback=Path(req.inst_file).stem)
             _render_karaoke_scene(task_id,req,inst_path,reserved_video)
             with task_cancellation.commit():
                 attach_cover(reserved_video,req.cover_image)
+                remember_video(cache, reserved_video, key)
                 name=reserved_video.name
                 _update_task(task_id,status='completed',progress=1.0,
                              message='Katmanlı karaoke videosu hazır.',video_file=name,

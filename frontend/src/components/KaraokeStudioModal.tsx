@@ -1814,6 +1814,15 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     finally{if(requestId===lyricsRequestRef.current)setLoadingLyrics(false);}
   };
 
+  const [prepareInBackground,setPrepareInBackground]=useState(false);
+  const [preparationStatus,setPreparationStatus]=useState('');
+  const preparationRef=useRef<Promise<unknown>|null>(null);
+  const attemptedPreparation=useRef('');
+  const videoPayload=(rows:LyricSegment[])=>({
+    inst_file:instStem,timing_file:vocalStem||instStem,segments:videoSegments(rows),
+    title,artist,header_text:headerPrefix,show_header:showHeader,aspect_ratio:aspectRatio,
+    design:designRef.current,quality:videoQuality,theme,
+  });
   const handleGenerateVideo = async () => {
     if(coverLoading)return;
     if (segments.length === 0) {
@@ -1836,18 +1845,13 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
       await saveToDatabase(finalizedSegments, false);
 
       if(videoRequest!==videoRequestRef.current)return;
+      if(preparationRef.current){
+        setRenderStatusMsg('GPU · Hazırlanan bölümler bekleniyor…');
+        await preparationRef.current;
+      }
+      if(videoRequest!==videoRequestRef.current)return;
       const res = await api.generateKaraokeVideo({
-        inst_file: instStem,
-        timing_file: vocalStem || instStem,
-        segments: videoSegments(finalizedSegments),
-        title: title,
-        artist: artist,
-        header_text: headerPrefix,
-        show_header: showHeader,
-        aspect_ratio: aspectRatio,
-        design: designRef.current,
-        quality: videoQuality,
-        theme: theme,
+        ...videoPayload(finalizedSegments),
         cover_image: coverImage||undefined,
       }, (msg) => {
         if(videoRequest===videoRequestRef.current)setRenderStatusMsg(msg);
@@ -1876,6 +1880,20 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   const inferredWordCount = segments.reduce((count, row) => count + (row.words || []).filter(word => word.timing_source === 'repeat_inferred').length, 0);
   const archivedRepeatCount = segments.reduce((count,row)=>count+(row.repeat_cleanup?.length||0),0);
   const renderErrors = renderTimingIssues(videoSegments(segments));
+  const preparationKey=isOpen&&activeTab==='video'&&prepareInBackground&&!loadingLyrics&&segments.length&&!renderErrors.length
+    ?JSON.stringify(videoPayload(segments)):'';
+  useEffect(()=>{
+    if(!preparationKey||rendering||preparationRef.current||attemptedPreparation.current===preparationKey)return;
+    const timer=window.setTimeout(()=>{
+      attemptedPreparation.current=preparationKey;
+      setPreparationStatus('GPU · Bölümler hazırlanıyor…');
+      preparationRef.current=api.generateKaraokeVideo({...JSON.parse(preparationKey),prepare_only:true})
+        .then(()=>setPreparationStatus('Video bölümleri hazır'))
+        .catch(()=>setPreparationStatus('Hazırlık tamamlanamadı'))
+        .finally(()=>{preparationRef.current=null;});
+    },7000);
+    return()=>window.clearTimeout(timer);
+  },[preparationKey,preparationStatus,rendering]);
 
   if (!isOpen || !mounted) return null;
 
@@ -3109,6 +3127,12 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                 <p className="text-[11px] leading-relaxed text-zinc-400">
                   Ölçüm: Lê Lê Dayê (6:09) · RTX 5060 · 1080p60 yatay
                 </p>
+                <label className="flex items-center gap-2 text-xs text-zinc-200">
+                  <input type="checkbox" checked={prepareInBackground} className="accent-violet-400"
+                    onChange={event=>setPrepareInBackground(event.target.checked)}/>
+                  Arka planda hazırla
+                </label>
+                {prepareInBackground&&preparationStatus&&<p role="status" className="text-[11px] text-zinc-400">{preparationStatus}</p>}
               </fieldset>
 
               {/* Theme Color Picker */}

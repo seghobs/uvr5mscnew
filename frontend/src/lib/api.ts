@@ -405,6 +405,7 @@ export const api = {
       theme?: 'gold' | 'neon' | 'cyberpunk' | 'emerald';
       design?: import('./karaoke-design').KaraokeDesign;
       quality?: 'compact' | 'high' | 'maximum';
+      prepare_only?: boolean;
     },
     onProgress?: (message: string, progress: number) => void
   ): Promise<{ status: string; video_file: string; download_url: string }> {

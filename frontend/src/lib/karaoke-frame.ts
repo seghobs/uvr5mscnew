@@ -34,7 +34,7 @@ export function loadKaraokeFonts() {
   return fontLoad;
 }
 
-export function createKaraokeFrameRenderer(canvas:HTMLCanvasElement,segments:LyricSegment[],theme:string,aspectRatio:string,header:string,duration:number) {
+function karaokeTimeline(segments:LyricSegment[],duration:number) {
   const rows=videoSegments(segments);
   const source=rows.filter(s=>s.text.trim()).sort((a,b)=>a.start-b.start);
   const schedule=source.map((row,i)=>({
@@ -43,6 +43,42 @@ export function createKaraokeFrameRenderer(canvas:HTMLCanvasElement,segments:Lyr
     motion:rowMotion(row,i===source.length-1,source[i+1]?.start,source[i-1]?.end),
   }));
   const solos=soloWindows(rows,duration);
+  const at=(time:number,poster=false)=>{
+    const visible=schedule.filter(s=>time>=s.row.start).map(s=>({...s,pose:rowPose(s.row,s.motion,time)})).filter(s=>s.pose!==null);
+    const upcomingIndex=schedule.findIndex((s,i)=>!isInstrumentalText(s.row.text)&&
+      (poster||(s.row.start>time&&(i===0||schedule[i-1].row.start<=time))));
+    return {visible,upcomingIndex,solo:!visible.length&&solos.some(([start,end])=>time>=start&&time<end)};
+  };
+  return {schedule,at};
+}
+
+export async function karaokeBlockPlan(segments:LyricSegment[],duration:number) {
+  const {schedule,at}=karaokeTimeline(segments,duration);
+  const signatures=schedule.map(item=>JSON.stringify(item));
+  const rows=new Map(schedule.map((item,index)=>[item.row,index]));
+  const frames=Math.ceil(duration*60);
+  const blocks=[];
+  for(let start=0;start<frames;start+=240){
+    const end=Math.min(start+240,frames);
+    const dependencies=[];
+    let previous='';
+    for(let frame=start;frame<end;frame++){
+      const {visible,upcomingIndex,solo}=at(frame/60);
+      const visual=JSON.stringify([
+        visible.map(item=>signatures[rows.get(item.row)!]),
+        signatures[upcomingIndex],signatures[upcomingIndex-1],solo,
+      ]);
+      if(visual!==previous){dependencies.push([frame,visual]);previous=visual;}
+    }
+    const bytes=new TextEncoder().encode(JSON.stringify(dependencies));
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+    blocks.push({start,end,digest:Array.from(digest,byte=>byte.toString(16).padStart(2,'0')).join('')});
+  }
+  return blocks;
+}
+
+export function createKaraokeFrameRenderer(canvas:HTMLCanvasElement,segments:LyricSegment[],theme:string,aspectRatio:string,header:string,duration:number) {
+  const {schedule,at}=karaokeTimeline(segments,duration);
   const layouts=new Map<LyricSegment,{pieces:string[];widths:number[];wordWidths:number[];total:number;signature:string;colored:HTMLCanvasElement;mask:HTMLCanvasElement;output:HTMLCanvasElement}>();
   const activeCanvas=document.createElement('canvas');
   const tintedArtwork=new Map<(typeof artwork)[number],{image:CanvasImageSource;color:string;canvas:HTMLCanvasElement}>();
@@ -179,9 +215,7 @@ export function createKaraokeFrameRenderer(canvas:HTMLCanvasElement,segments:Lyr
     c.save();c.fillStyle=glint;c.fillRect(0,0,width,vertical?380:174);c.restore();
     for(let i=0;i<14;i++){const elapsed=time-i*.65;if(elapsed<0)continue;const phase=(elapsed%12)/12;const x=i%2===0?24+(i*13)%32:width-24-(i*13)%32;c.fillStyle=design.particles?.color||'#bbccdd';c.globalAlpha=opacity*.43*Math.min(1,phase*6,(1-phase)*6);c.fillRect(x+phase*12,(height-70)+(170-height+70)*phase,3,3);}
     });
-    const visible=schedule.filter(s=>time>=s.row.start).map(s=>({...s,pose:rowPose(s.row,s.motion,time)})).filter(s=>s.pose!==null);
-    const upcomingIndex=schedule.findIndex((s,i)=>!isInstrumentalText(s.row.text)&&
-      (poster||(s.row.start>time&&(i===0||schedule[i-1].row.start<=time))));
+    const {visible,upcomingIndex,solo}=at(time,poster);
     const upcoming=schedule[upcomingIndex];
     if(upcoming)paint('upcomingCard',()=>cardArtwork('upcomingCard'));
     const travel=upcoming&&!poster&&time>=upcoming.handoffStart
@@ -264,7 +298,7 @@ export function createKaraokeFrameRenderer(canvas:HTMLCanvasElement,segments:Lyr
       }
       c.restore();
     }
-    if(!visible.length&&solos.some(([start,end])=>time>=start&&time<end))text('Solo...',baseline,44,'#d0c4ed',false);
+    if(solo)text('Solo...',baseline,44,'#d0c4ed',false);
     });
     if(upcoming){
       if(travel===null)
