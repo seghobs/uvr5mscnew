@@ -83,7 +83,7 @@ def recover_row_boundaries(audio_path,rows,progress=lambda *args:None,language='
     from karaoke_ctc import refine_ctc
     from karaoke_inference import RefinementSession
     models={'tr':('tr','tr_mms'),'kmr':('kmr_mms','kmr'),
-            'en':('en','en_lv60'),'az':('az',)}[language]
+            'en':('en','en_lv60'),'az':('az',),'ru':('ru',)}[language]
     frozen=copy.deepcopy(rows);duration=sf.info(str(audio_path)).duration
     candidates={index:[] for index in targets};pending=set(targets)
     with RefinementSession() as session:

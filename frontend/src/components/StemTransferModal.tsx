@@ -1,19 +1,20 @@
 'use client';
+import {useStudioPlaybackStop} from '@/lib/studio-playback';
 import React,{useEffect,useRef,useState,useMemo} from 'react';
 import {ArrowRightLeft,Play,Square,Undo2,X,Repeat2} from 'lucide-react';
 import {StudioSelect} from './StudioSelect';
+import {matchedInstrumental,transferStemSelection,type StemPair,type TransferRange} from '@/lib/stem-transfer';
+export type {StemPair} from '@/lib/stem-transfer';
 
 function previewGains(mode:string,amount:number):number[]{
   return [mode.startsWith('vocal')?1:0,mode.startsWith('inst')?1:0,mode.endsWith('after')?(mode.startsWith('vocal')?-amount:amount):0];
 }
 
-export type StemPair={vocal:string;instrumental:string};
-export function StemTransferModal({vocal,instrumentals,initialTime,onClose,onApply}:{vocal:string;instrumentals:string[];initialTime:number;onClose:()=>void;onApply:(before:StemPair,after:StemPair,time:number)=>void}) {
-  const expected=vocal.replace(/vocals?|vox/i,'instrumental').toLowerCase();
-  const [pair,setPair]=useState<StemPair>({vocal,instrumental:instrumentals.find(x=>x.toLowerCase()===expected)||''});
+export function StemTransferModal({vocal,instrumentals,initialTime,initialRange,onClose,onApply}:{vocal:string;instrumentals:string[];initialTime:number;initialRange?:TransferRange;onClose:()=>void;onApply:(before:StemPair,after:StemPair,time:number)=>void}) {
+  const [pair,setPair]=useState<StemPair>({vocal,instrumental:matchedInstrumental(vocal,instrumentals)});
   const [history,setHistory]=useState<StemPair[]>([]);
-  const [start,setStart]=useState(Math.max(0,initialTime));
-  const [end,setEnd]=useState(Math.max(0,initialTime)+2);
+  const [start,setStart]=useState(initialRange?.start??Math.max(0,initialTime));
+  const [end,setEnd]=useState(initialRange?.end??Math.max(0,initialTime)+2);
   const [amount,setAmount]=useState(1);
   const [frequencyMode,setFrequencyMode]=useState(false);
   const [low,setLow]=useState(300);
@@ -43,6 +44,7 @@ export function StemTransferModal({vocal,instrumentals,initialTime,onClose,onApp
   const revision=useRef(0);
   const drag=useRef<number|null>(null);
   const stop=()=>{revision.current++;if(envelopeTimer.current)clearInterval(envelopeTimer.current);envelopeTimer.current=null;for(const node of filters.current)node.disconnect();filters.current=[];for(const node of bandGains.current)node.disconnect();bandGains.current=[];envelope.current?.disconnect();envelope.current=null;for(const node of sources.current){node.onended=null;node.stop();node.disconnect();}sources.current=[];for(const gain of gains.current)gain.disconnect();gains.current=[];setPlaying(false);};
+  useStudioPlaybackStop(stop);
   useEffect(()=>{
     const ctx=new AudioContext();context.current=ctx;
     return()=>{if(envelopeTimer.current)clearInterval(envelopeTimer.current);revision.current++;for(const node of sources.current){node.onended=null;node.stop();node.disconnect();}for(const gain of gains.current)gain.disconnect();void ctx.close();};
@@ -149,8 +151,7 @@ export function StemTransferModal({vocal,instrumentals,initialTime,onClose,onApp
   const save=async()=>{
     if(!valid)return;stop();setSaving(true);setError('');
     try{
-      const response=await fetch('/api/audio/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...pair,start,end,amount,scope,...(frequencyMode?{frequency_low:low,frequency_high:high}:{})})});
-      const result=await response.json();if(!response.ok)throw Error(typeof result.detail==='string'?result.detail:'Aktarım kaydedilemedi');
+      const result=await transferStemSelection(pair,{start,end},{amount,scope,...(frequencyMode?{frequency_low:low,frequency_high:high}:{})});
       const next={vocal:result.vocal,instrumental:result.instrumental};
       onApply(pair,next,start);setHistory(h=>[...h,pair]);setPair(next);
       setNotice(`${scope==='all'?'Tüm şarkı · ':''}${frequencyMode?`${low}–${high} Hz · `:''}${result.start.toFixed(3)}–${result.end.toFixed(3)} sn aktarıldı. İki kanal aynı konumda ve sürede kaydedildi.`);

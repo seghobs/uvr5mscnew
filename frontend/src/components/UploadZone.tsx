@@ -1,5 +1,6 @@
 'use client';
 
+import {useStudioPlaybackStop} from '@/lib/studio-playback';
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -252,6 +253,8 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
     setIsBufferingPreview(false);
     setPreviewCurrentTime(0);
   };
+
+  useStudioPlaybackStop(() => stopPreview());
 
   const closeAndClearSearch = () => {
     stopPreview();

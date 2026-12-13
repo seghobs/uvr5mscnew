@@ -40,11 +40,13 @@ def singleton():
 def watch():
     import service_control as service
     import studio_restart as restart
+    from studio_build import build_lock
     with singleton() as owner:
         if not owner:return
         baseline=manifest().get('digest') or fingerprint()
         changes=QuietChanges(baseline)
         absent=0
+        checked_builds=False
         print('Kod izleyici acik: 15 saniye sabit kalan kaynaklar otomatik derlenir.',flush=True)
         while not (ROOT/'.runtime/uninstalling').exists():
             time.sleep(2)
@@ -54,6 +56,22 @@ def watch():
                 absent+=2
                 if absent>=90:return
             else:absent=0
+            if not checked_builds and not absent and not active:
+                try:
+                    with build_lock(ROOT, blocking=False):
+                        if restart.status().get('phase') in ('idle','completed','failed'):
+                            serving=restart.frontend_environment()['UVR_NEXT_DIST']
+                            if serving==manifest().get('dist'):
+                                previous=max((p for p in (ROOT/'frontend').glob('.next-restart-*')
+                                              if p.name!=serving and (p/'BUILD_ID').is_file()),
+                                             key=lambda p:p.stat().st_mtime, default=None)
+                                restart.prune_restart_builds(serving, previous.name if previous else None)
+                                checked_builds=True
+                except BlockingIOError:
+                    pass
+                except OSError as error:
+                    print(f'Eski derlemeler kontrol edilemedi: {error}',flush=True)
+                    checked_builds=True
             try:
                 digest=fingerprint()
                 ready=changes.ready(digest,time.monotonic())

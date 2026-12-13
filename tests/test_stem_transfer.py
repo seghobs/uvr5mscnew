@@ -7,6 +7,20 @@ from stem_transfer import transfer_pair
 
 
 class TransferTests(unittest.TestCase):
+    def test_quick_transfer_uses_full_gain_inside_selected_window(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            vocal=np.full(48000,.125,dtype='float32')
+            sf.write(root/'v.wav',vocal,48000,subtype='FLOAT')
+            sf.write(root/'i.wav',vocal*0,48000,subtype='FLOAT')
+            result=transfer_pair(root,'v.wav','i.wav',.2,.6)
+            v,_=sf.read(root/result['vocal'])
+            i,_=sf.read(root/result['instrumental'])
+            np.testing.assert_array_equal(v[:9600],vocal[:9600])
+            np.testing.assert_array_equal(i[10000:28000],vocal[10000:28000])
+            np.testing.assert_array_equal(i[28800:],0)
+            np.testing.assert_allclose(v+i,vocal,rtol=0,atol=1e-8)
+
     def test_frequency_selection_transfers_target_band_and_preserves_outside(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);sr=44100;t=np.arange(sr*4)/sr

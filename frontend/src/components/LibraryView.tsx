@@ -1,5 +1,6 @@
 'use client';
 
+import {useStudioPlaybackStop} from '@/lib/studio-playback';
 import { projectStorage, flushProjects } from '@/lib/project-storage';
 import { exportProjectArchive, importProjectArchive } from '@/lib/project-archive';
 
@@ -145,6 +146,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       audio.src = '';
     };
   }, []);
+
+  useStudioPlaybackStop(() => audioRef.current?.pause());
 
   const togglePlayStem = (stem: string) => {
     const audio = audioRef.current;

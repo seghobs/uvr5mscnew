@@ -1,0 +1,46 @@
+{
+  "before_revision": "4",
+  "after_revision": "5",
+  "missing_words": 0,
+  "remaining_review_words": 6,
+  "render_errors": [],
+  "changes": [
+    {
+      "row": 11,
+      "word": "Bir",
+      "start": 36.75,
+      "end": 36.89082352941176,
+      "needs_review": true
+    },
+    {
+      "row": 11,
+      "word": "mene",
+      "start": 36.93105882352941,
+      "end": 37.152352941176474,
+      "needs_review": true
+    },
+    {
+      "row": 11,
+      "word": "naz",
+      "start": 37.48988764044944,
+      "end": 37.69213483146068,
+      "needs_review": true
+    },
+    {
+      "row": 35,
+      "word": "Bir",
+      "start": 100.77521683919944,
+      "end": 100.85565142462782,
+      "needs_review": true
+    },
+    {
+      "row": 35,
+      "word": "mene",
+      "start": 100.88782525879917,
+      "end": 101.11304209799862,
+      "needs_review": true
+    }
+  ],
+  "human_verified_boundaries": false,
+  "note": "User confirmed fast words exist; low-confidence boundaries remain flagged, confidence not inflated."
+}

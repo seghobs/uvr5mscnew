@@ -1,0 +1,18 @@
+{
+  "recording": "AtlasStudio_Vocals_d91ddbadb1c4.wav",
+  "before_revision": "3",
+  "after_revision": "4",
+  "initial_review_words": 40,
+  "resolved_review_words": 34,
+  "remaining_review_words": 6,
+  "missing_words": 3,
+  "render_errors": [],
+  "automatic_language_primary": "az",
+  "independent_auxiliary_models": [
+    "tr",
+    "tr_cv8"
+  ],
+  "human_listening_verified": false,
+  "notes": "Four unlocated prefixes have no accepted acoustic contrast; retained as unlocated instead of taking next refrain timestamps.",
+  "additional_adapter": "tr_mms shares MMS model identity; does not count as a second independent model"
+}

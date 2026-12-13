@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 
-MMS_ADAPTERS = {'kmr_mms':'kmr-script_latin', 'tr_mms':'tur', 'az':'azj-script_latin', 'en':'eng'}
+MMS_ADAPTERS = {'kmr_mms':'kmr-script_latin', 'tr_mms':'tur', 'az':'azj-script_latin', 'en':'eng', 'ru':'rus'}
 
 
 class AlignmentVocabulary(dict):
@@ -18,9 +18,10 @@ def resolve_language(language, rows):
     if code in ('ku', 'kur', 'kmr'): return 'kmr'
     if code in ('az', 'aze', 'azj'): return 'az'
     if code in ('en', 'eng'): return 'en'
+    if code in ('ru', 'rus'): return 'ru'
     if code == 'tr': return 'tr'
     if code != 'auto':
-        raise ValueError('Bu dil için doğrulanmış söz hizalama modeli henüz eklenmedi. Senkron dilini Türkçe, Kurmancî, Azerbaycanca veya İngilizce seçin.')
+        raise ValueError('Bu dil için doğrulanmış söz hizalama modeli henüz eklenmedi. Senkron dilini Türkçe, Kurmancî, Azerbaycanca, İngilizce veya Rusça seçin.')
     # Conservative lyrics evidence, not the filename or the singer's identity.
     text = ' '.join(r['text'] for r in rows).replace('İ', 'i').lower()
     tokens = set(re.findall(r'[^\W\d_]+', text))
@@ -57,7 +58,7 @@ def ensure_model(language, progress=None):
     adapter=MMS_ADAPTERS.get(language)
     if adapter:files.append(f'adapter.{adapter}.safetensors')
     if not all((directory / f).is_file() for f in files if f!='README.md'):
-        if progress: progress(0, f'{"Türkçe" if language.startswith("tr") else {"az":"Azerbaycanca","en":"İngilizce","en_lv60":"İngilizce"}.get(language,"Kurmancî")} hizalama modeli indiriliyor…')
+        if progress: progress(0, f'{"Türkçe" if language.startswith("tr") else {"az":"Azerbaycanca","en":"İngilizce","en_lv60":"İngilizce","ru":"Rusça"}.get(language,"Kurmancî")} hizalama modeli indiriliyor…')
         from huggingface_hub import snapshot_download
         snapshot_download(repo, revision=revision, local_dir=str(directory),
                           allow_patterns=files)

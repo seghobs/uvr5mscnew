@@ -1,0 +1,33 @@
+{
+  "test_kind": "three_recordings_same_oracle_windows_same_human_labels_80ms_both_boundaries",
+  "baseline_model": "en_lv60",
+  "blank_penalty_trials": [
+    {
+      "penalty": 0.0,
+      "correct_words": 157,
+      "reference_words": 280
+    },
+    {
+      "penalty": 1.0,
+      "correct_words": 155,
+      "reference_words": 280
+    },
+    {
+      "penalty": 2.0,
+      "correct_words": 154,
+      "reference_words": 280
+    },
+    {
+      "penalty": 3.0,
+      "correct_words": 151,
+      "reference_words": 280
+    }
+  ],
+  "mms_fa_trial": {
+    "correct_words": 129,
+    "reference_words": 280
+  },
+  "decision": "Neither experimental decoder changes nor MMS_FA adopted: held-out results regress. No reference labels changed.",
+  "changes_to_saved_songs": false,
+  "accuracy_guaranteed": false
+}

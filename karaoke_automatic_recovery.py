@@ -72,6 +72,12 @@ def strict_vote(proposals,word,lower,upper):
             if identity not in unique or acoustic_probability(p)>acoustic_probability(unique[identity]):unique[identity]=p
         group=list(unique.values());models={p['model'] for p in group}
         if len(models)<2 or any(max(p[k] for p in group)-min(p[k] for p in group)>.16 for k in ('start','end')):continue
+        if any(p.get('playback_rate',1.)!=1. for p in group):
+            a,b=(statistics.median(p[k] for p in group) for k in ('start','end'))
+            if not any(p.get('playback_rate',1.)==1. and located(p) and acoustic_probability(p)>=.3
+                    and token_key(p.get('word',''))==token_key(word['word'])
+                    and lower<=p['start']<p['end']<=upper
+                    and abs(p['start']-a)<=.12 and abs(p['end']-b)<=.16 for p in proposals):continue
         rank=(len(models),len(group),min(acoustic_probability(p) for p in group))
         groups.append((rank,group))
     if not groups:return None
@@ -84,6 +90,12 @@ def strict_vote(proposals,word,lower,upper):
             'timing_source':'ctc','needs_review':False,'timing_reference':{
                 'method':'bounded_multimodel_ctc','acoustically_verified':True,
                 'previous_start':word.get('start'),'previous_end':word.get('end'),'evidence':copy.deepcopy(best)}}
+    if any(p.get('playback_rate',1.)!=1. for p in best):
+        result['timing_reference']['original_tempo_evidence']=copy.deepcopy([
+            p for p in proposals if p.get('playback_rate',1.)==1. and located(p)
+            and acoustic_probability(p)>=.3 and token_key(p.get('word',''))==token_key(word['word'])
+            and lower<=p['start']<p['end']<=upper
+            and abs(p['start']-a)<=.12 and abs(p['end']-b)<=.16])
     for field in ('syllables','syllable_reference','timing_parts','timing_parts_reference','alignment_audit'):result.pop(field,None)
     parts=[p for p in best if p.get('pieces')]
     if parts:
@@ -146,6 +158,53 @@ def installed(model):
     if model in MMS_ADAPTERS:files.append('adapter.'+MMS_ADAPTERS[model]+'.safetensors')
     return any((folder/name).is_file() for name in ('pytorch_model.bin','model.safetensors')) and all(
         (folder/name).is_file() for name in files)
+
+
+def collect_tempo_pass(path,source,rows,indices,model,rate,session,evidence,progress):
+    """Retry rapid phrases without pitch shift; map every span to original time.
+
+    A transformed view retains its model/source identity: it is never another
+    independent vote. Neighbouring lines bound the audio, including missing
+    prefixes whose 0/0 placeholders cannot be used as anchors.
+    """
+    import tempfile
+    import soundfile as sf
+    import numpy as np
+    import librosa
+    from karaoke_supplied_alignment import alignment_mono
+    if not finite(rate) or not .6<=rate<1:raise ValueError('Invalid retry tempo')
+    info=sf.info(str(path));count=0
+    with tempfile.TemporaryDirectory(prefix='karaoke-tempo-') as folder:
+        for ri in indices:
+            progress(.995,f'Hızlı kelime kontrolü · {model} · {source} · {rate:g}')
+            row=rows[ri]
+            lower=max([0.]+[r['end'] for r in rows[:ri] if located(r)])
+            upper=min([info.duration]+[r['start'] for r in rows[ri+1:] if located(r)])
+            a=max(lower,row['start']-.8);b=min(upper,row['end']+.35)
+            if not 0<b-a<=8:continue
+            first=max(0,round(a*info.samplerate));last=min(info.frames,round(b*info.samplerate))
+            audio,_=sf.read(str(path),start=first,stop=last,dtype='float32',always_2d=True)
+            mono=alignment_mono(audio)
+            if len(mono)<400 or not np.isfinite(mono).all() or np.std(mono)<1e-5:continue
+            # Resample before stretching to bound memory/compute independently
+            # of the uploaded file's original sample rate.
+            mono=librosa.resample(mono,orig_sr=info.samplerate,target_sr=16000)
+            slow=librosa.effects.time_stretch(mono,rate=rate)
+            if len(slow)<400 or not np.isfinite(slow).all():continue
+            offset=first/info.samplerate;scale=(last-first)/info.samplerate/(len(slow)/16000)
+            local=copy.deepcopy(row);local.update(id=key(row,ri),start=0.,end=len(slow)/16000)
+            clip=Path(folder)/'phrase.wav';sf.write(str(clip),slow,16000,subtype='FLOAT')
+            found={}
+            collect_pass(clip,source,[local],[0],model,0.,'mix',session,found,progress)
+            for identity,proposals in found.items():
+                for proposal in proposals:
+                    for part in [proposal]+(proposal.get('pieces') or []):
+                        for edge in ('start','end'):part[edge]=offset+part[edge]*scale
+                    proposal['playback_rate']=rate
+                    proposal['context_padding']=.8
+                evidence.setdefault(identity,[]).extend(proposals)
+            count+=1
+    return count
 
 
 def proven(word,proposals):
@@ -334,6 +393,7 @@ def recover_automatic_alignment(vocal_path,original_path,rows,progress=lambda *a
     from karaoke_supplied_alignment import instrumental,protected
     report={'automatic_recovery_enabled':True,'automatic_recovery_strict_words':0,
         'automatic_recovery_repeat_words':0,'automatic_recovery_phrase_words':0,
+        'automatic_recovery_tempo_phrases':0,
         'automatic_recovery_errors':[],'automatic_recovery_skipped_models':[]}
     initial=targets(rows);report['automatic_recovery_initial_words']=len(initial)
     if not initial:
@@ -347,7 +407,7 @@ def recover_automatic_alignment(vocal_path,original_path,rows,progress=lambda *a
     if original_path and Path(original_path).is_file() and abs(sf.info(str(original_path)).duration-duration)<=.05:
         sources.append(('original',original_path))
     models={'tr':('tr','tr_mms','tr_cv8'),'kmr':('kmr_mms','kmr','tr','tr_cv8'),
-            'en':('en_lv60','en'),'az':('az',)}.get(language,())
+            'en':('en_lv60','en'),'az':('az','tr','tr_mms','tr_cv8'),'ru':('ru',)}.get(language,())
     eligible=[i for i,r in enumerate(frozen) if not protected(r) and not instrumental(r)
               and located(r) and r['end']-r['start']<=18 and r.get('words')]
     for ri,wi in initial:rows[ri]['words'][wi]['needs_review']=True
@@ -377,6 +437,25 @@ def recover_automatic_alignment(vocal_path,original_path,rows,progress=lambda *a
                     try:collect_pass(path,source,frozen,indices,model,padding,channel,session,pooled,progress)
                     except Exception as exc:
                         report['automatic_recovery_errors'].append({'model':model,'source':source,'reason':str(exc)});break
+                    accepted=apply_strict()
+            # A retry is evidence gathering, never a loop until a score passes.
+            # Only unresolved rapid phrases receive two bounded slower views.
+            for source,path in sources:
+                for rate in (.8,.65):
+                    pending={ri for ri,wi in initial if (ri,wi) not in accepted}
+                    rapid=[i for i in eligible if i in pending and len(frozen[i]['words'])>=2
+                           and 0<frozen[i]['end']-frozen[i]['start']<=8
+                           and (len(frozen[i]['words'])/(frozen[i]['end']-frozen[i]['start'])>=2.5
+                                or any(ri==i and (ri,wi) not in accepted and located(frozen[i]['words'][wi])
+                                    and frozen[i]['words'][wi]['end']-frozen[i]['words'][wi]['start']<=.18
+                                    for ri,wi in initial))]
+                    if not rapid:break
+                    try:
+                        report['automatic_recovery_tempo_phrases']+=collect_tempo_pass(
+                            path,source,frozen,rapid,model,rate,session,pooled,progress)
+                    except Exception as exc:
+                        report['automatic_recovery_errors'].append({'model':model,'source':source,
+                            'playback_rate':rate,'reason':str(exc)});break
                     accepted=apply_strict()
     report['automatic_recovery_strict_words']=len(accepted)
     for r in rows:

@@ -15,6 +15,20 @@ def proposal(model='one',source='vocals',start=1.,end=4.):
 
 
 class PhraseAuditTests(unittest.TestCase):
+    def test_equal_onsets_but_disjoint_endings_are_not_consensus(self):
+        self.assertIsNone(consensus([proposal(),proposal('two'),
+            proposal(source='original',end=5.),proposal('two','original',end=5.)]))
+
+    def test_alternate_shared_occurrence_survives_stronger_isolated_peak(self):
+        false={**proposal(start=10,end=13),'probability':.95}
+        self.assertIsNotNone(consensus([false,proposal(),proposal('two')]))
+
+    def test_two_models_outrank_many_views_of_one_model(self):
+        candidates=[proposal('one',source=str(i),start=10,end=13) for i in range(8)]
+        candidates.extend([proposal('one'),proposal('two'),proposal('three')])
+        chosen=consensus(candidates)
+        self.assertEqual(chosen['start'],1.)
+
     def test_repeated_contexts_of_same_model_are_not_independent_votes(self):
         self.assertIsNone(consensus([proposal(),proposal(source='original'),proposal()]))
         self.assertIsNotNone(consensus([proposal(),proposal('two')]))
@@ -33,6 +47,18 @@ class PhraseAuditTests(unittest.TestCase):
         result=apply_phrase_audit(rows,{('a',0):[proposal(),proposal('two')]},10)
         self.assertEqual(result['phrase_repaired_words'],1);self.assertEqual(rows[0]['words'][0]['start'],1)
         self.assertFalse(rows[0]['words'][0]['needs_review'])
+
+    def test_repair_invalidates_previous_internal_maps_and_records_current_audit(self):
+        rows=[row()];w=rows[0]['words'][0]
+        w.update(needs_review=True,probability=.1,start=.5,end=3.5,
+            syllables=[{'text':'old'}],syllable_reference={'word_start':.5},
+            timing_parts=[{'text':'old'}],timing_parts_reference={'word_start':.5})
+        report=apply_phrase_audit(rows,{('a',0):[proposal(),proposal('two')]},10)
+        self.assertEqual(report['phrase_repaired_words'],1)
+        self.assertEqual(w['alignment_audit']['status'],'agrees')
+        self.assertEqual(w['alignment_audit']['previous_status'],'disagrees')
+        for key in ('syllables','syllable_reference','timing_parts','timing_parts_reference'):
+            self.assertNotIn(key,w)
 
     def test_manual_and_locked_words_are_untouched(self):
         for kind in ('manual','locked'):

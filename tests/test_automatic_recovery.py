@@ -8,7 +8,7 @@ import numpy as np
 import soundfile as sf
 
 from karaoke_automatic_recovery import (strict_vote,alignment_input,collect_pass,targets,
-    proven,recover_automatic_alignment,contrast,phrase_repair,consistent_warps)
+    proven,recover_automatic_alignment,contrast,phrase_repair,consistent_warps,collect_tempo_pass)
 from karaoke_quality import checked_refinement
 from karaoke_syllable_timing import syllable_fill,syllable_pieces
 from task_cancellation import TaskCancelled
@@ -24,6 +24,62 @@ def observation(model='one',source='vocals',**kwargs):
 
 
 class AutomaticRecoveryTests(unittest.TestCase):
+    def test_stretched_consensus_needs_an_original_tempo_boundary_witness(self):
+        slowed=[observation('one',playback_rate=.8),observation('two',playback_rate=.65)]
+        self.assertIsNone(strict_vote(slowed,word(),0,3))
+        self.assertIsNone(strict_vote(slowed+[observation('one',probability=.4,start=2.,end=2.5)],word(),0,3))
+        accepted=strict_vote(slowed+[observation('one',probability=.4)],word(),0,3)
+        self.assertIsNotNone(accepted)
+        self.assertEqual(accepted['probability'],.8,'raw model score must not be boosted to 100%')
+
+    def test_tempo_retry_maps_to_original_audio_and_keeps_model_identity(self):
+        for language in ('tr','az','en','kmr_mms'):
+            with self.subTest(language=language),tempfile.TemporaryDirectory() as folder:
+                path=Path(folder)/'audio.wav';sf.write(path,np.sin(np.arange(96000)*.04)*.05,16000)
+                rows=[{'id':'previous','start':0.,'end':1.5,'words':[]},
+                      {'id':'rapid','text':'BIR MENE','start':2.,'end':3.,'words':[
+                          word('BIR',0.,0.),word('MENE',2.5,3.)]},
+                      {'id':'next','start':3.2,'end':4.,'words':[]}]
+                original=copy.deepcopy(rows);paths=[];evidence={}
+                def collect(clip,source,selected,indices,model,padding,channel,session,found,progress):
+                    paths.append(clip);info=sf.info(str(clip))
+                    self.assertAlmostEqual(info.duration,1.7/.8,places=3)
+                    self.assertEqual(selected[0]['id'],'rapid')
+                    found[('rapid',0)]=[observation(model='same-model',word='BIR',start=.2,end=.4)]
+                with patch('karaoke_automatic_recovery.collect_pass',side_effect=collect):
+                    count=collect_tempo_pass(path,'vocals',rows,[1],language,.8,None,evidence,lambda *a:None)
+                self.assertEqual(count,1);self.assertEqual(rows,original)
+                p=evidence[('rapid',0)][0]
+                self.assertAlmostEqual(p['start'],1.66,places=3)
+                self.assertAlmostEqual(p['end'],1.82,places=3)
+                self.assertEqual(p['model'],'same-model');self.assertEqual(p['playback_rate'],.8)
+                self.assertIsNone(strict_vote([p,{**p,'playback_rate':.65}],word('BIR'),0,6))
+                self.assertTrue(all(not p.exists() for p in paths),'temporary audio must be removed')
+
+    def test_tempo_retry_rejects_silence_and_propagates_cancellation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'silent.wav';sf.write(path,np.zeros(48000),16000)
+            rows=[{'id':'rapid','text':'BIR MENE','start':1.,'end':2.,'words':[word('BIR'),word('MENE')]}]
+            with patch('karaoke_automatic_recovery.collect_pass') as infer:
+                self.assertEqual(collect_tempo_pass(path,'vocals',rows,[0],'az',.8,None,{},lambda *a:None),0)
+            infer.assert_not_called()
+            with self.assertRaises(TaskCancelled):
+                collect_tempo_pass(path,'vocals',rows,[0],'az',.8,None,{},lambda *a:(_ for _ in ()).throw(TaskCancelled('stop')))
+
+    def test_azerbaijani_retries_include_independent_model_families(self):
+        # Two channels of the sole MMS adapter cannot satisfy strict_vote.
+        # Installed Turkish checkpoints are auxiliary witnesses, not a change
+        # to the user's language or text; all normal acceptance gates remain.
+        seen=[]
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'song.wav';sf.write(path,np.zeros(48000),16000)
+            rows=[{'id':'r','text':'SON','start':1.,'end':2.,'words':[word()]}]
+            with patch('karaoke_automatic_recovery.installed',side_effect=lambda model:seen.append(model) or False):
+                result=recover_automatic_alignment(path,None,rows,language='az')
+        self.assertEqual(seen,['az','tr','tr_mms','tr_cv8'])
+        self.assertTrue(rows[0]['words'][0]['needs_review'])
+        self.assertEqual(result['automatic_recovery_strict_words'],0)
+
     def test_auxiliary_language_pass_does_not_run_the_expensive_final_stage_twice(self):
         from karaoke_supplied_alignment import align_supplied
         with tempfile.TemporaryDirectory() as folder:

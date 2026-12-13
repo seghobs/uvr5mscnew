@@ -65,6 +65,15 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(vocab.language,'en')
             self.assertEqual(acoustic_text('I',vocab),'i')
 
+    def test_russian_keeps_single_letter_words_and_yo_in_cyrillic(self):
+        from karaoke_alignment_models import MMS_ADAPTERS
+        letters = '\u0430\u0432\u0451\u043b\u043a\u0438|'
+        vocab = AlignmentVocabulary(dict(zip(letters, range(len(letters)))), 'ru')
+        words = [{'word': '\u0410'}, {'word': '\u0412'}, {'word': '\u0401\u041b\u041a\u0418!'}]
+        self.assertEqual(supported_targets(words, vocab), ([0, 1, 2], ['\u0430', '\u0432', '\u0451\u043b\u043a\u0438']))
+        self.assertEqual(resolve_language('rus', []), 'ru')
+        self.assertEqual(MMS_ADAPTERS['ru'], 'rus')
+
     def test_unsupported_language_is_not_run_with_turkish(self):
         with self.assertRaises(ValueError):resolve_language('de',[{'text':'Guten Tag'}])
         with self.assertRaises(ValueError):model_spec('de')

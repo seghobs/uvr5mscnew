@@ -11,6 +11,7 @@ import logging
 import yt_dlp
 import threading
 import time
+from contextlib import nullcontext
 from audio_separator.separator import Separator
 from roformer_config import install_bs_mask_expansion_support
 install_bs_mask_expansion_support()
@@ -573,7 +574,6 @@ def clear_gpu_and_ram_cache(deep: bool = False):
 def generic_separator(audio, model_filename, params, progress_callback=None, work_dir=None, overlap_factor=None, float_output=False):
     separator = None
     progress_hook = None
-    checkpoint_restore = None
     try:
         separator = Separator(
             log_level=logging.WARNING,
@@ -611,11 +611,6 @@ def generic_separator(audio, model_filename, params, progress_callback=None, wor
                          instance.sample_rate, subtype='FLOAT')
             # Scoped to this separator instance, never a global writer patch.
             instance.write_audio = write_float
-        if getattr(separator.model_instance, 'is_roformer', False):
-            from pathlib import Path
-            from separation_checkpoint import attach_checkpoint
-            checkpoint_restore=attach_checkpoint(separator.model_instance,audio,params,
-                Path(__file__).resolve().parent/'cache/separation_chunks')
         if progress_callback and getattr(separator.model_instance, 'is_roformer', False):
             import soundfile as sf
             from separation_progress import attach_roformer_progress
@@ -631,14 +626,18 @@ def generic_separator(audio, model_filename, params, progress_callback=None, wor
                 frames=max(frames,minimum_window or 0)
                 progress_hook = attach_roformer_progress(separator.model_instance, frames, progress_callback)
         if progress_callback: progress_callback(0.25, "Ses ayrıştırılıyor...")
-        separation = separator.separate(audio)
-        stems = [os.path.join(work_dir or out_dir, file_name) for file_name in separation]
-        if progress_callback: progress_callback(1.0, "Model çıktıları hazır")
+        checkpoint = nullcontext()
+        if getattr(separator.model_instance, 'is_roformer', False):
+            from separation_checkpoint import checkpoint_run
+            checkpoint = checkpoint_run(separator.model_instance, audio, params, Path(__file__).resolve().parent)
+        with checkpoint:
+            separation = separator.separate(audio)
+            stems = [os.path.join(work_dir or out_dir, file_name) for file_name in separation]
+            if progress_callback: progress_callback(1.0, "Model çıktıları hazır")
         return stems
     except Exception as e:
         raise RuntimeError(f"Separation failed: {e}") from e
     finally:
-        if checkpoint_restore is not None:checkpoint_restore()
         if progress_hook is not None:
             progress_hook.remove()
         if separator is not None:

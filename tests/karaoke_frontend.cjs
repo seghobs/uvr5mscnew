@@ -244,6 +244,7 @@ async function main() {
   collect(component);
   let rowPlayed, wordPlayed, editStopped = false, editPaused = false;
   const editContext = {
+    setShowListeningReview:value=>assert.equal(value,false),
     applyEditedWordTimes:timing.applyEditedWordTimes,
     editedPlaybackStartRef:{current:null},loopLineRef:{current:null},setLoopLineIndex:()=>{},
     activeTab:'lyrics', expandedWordRow:0, selectedWordIndex:1,
@@ -283,6 +284,7 @@ async function main() {
   assert.equal(timing.rowPlaybackRange(stale).end,46.241);
   assert.equal(timing.rowPlaybackRange({start:3,end:4,text:'x'}).start,3);
   const lineContext = {
+    setShowListeningReview:value=>assert.equal(value,false),
     loopLineRef:{current:1},setLoopLineIndex:()=>{},
     editedPlaybackStartRef:{current:null},
     segments:[stale], stopWordPreview:()=>{},rowPlaybackRange:timing.rowPlaybackRange,
@@ -304,6 +306,7 @@ async function main() {
   const clicked = {...word, end:word.start, needs_review: true};
   let previousPlaying = true, mainPlaying = true, warning = '';
   const clickContext = {
+    setShowListeningReview:value=>assert.equal(value,false),
     editedPlaybackStartRef:{current:null},
     loadingLyrics: false, segments: [{words:[clicked]}], activePlayingWord: {segIdx:0,wordIdx:1},
     wordPlayerRef: {current:{playing:true}},

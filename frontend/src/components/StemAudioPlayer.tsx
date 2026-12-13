@@ -1,5 +1,6 @@
 'use client';
 
+import {stopStudioPlayback,useStudioPlaybackStop} from '@/lib/studio-playback';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import WaveSurfer from 'wavesurfer.js';
 import {
@@ -26,6 +27,7 @@ import { api } from '@/lib/api';
 import { runAudioJob } from '@/lib/audio-jobs';
 import { NOTE_NAMES, transposeKey } from '@/lib/musical-key';
 import { projectStorage } from '@/lib/project-storage';
+import {matchedInstrumental,transferStemSelection,waveformRange,type StemPair,type TransferRange} from '@/lib/stem-transfer';
 import { StudioSelect } from './StudioSelect';
 import { LyricsModal } from './LyricsModal';
 import { VisualizerExportModal } from './VisualizerExportModal';
@@ -39,7 +41,8 @@ interface StemAudioPlayerProps {
   lang: Language;
   accentColor: AccentColor;
   onNewStemCreated?: (filename: string) => void;
-  onTransferRequested?: (time:number) => void;
+  onTransferRequested?: (time:number,range?:TransferRange) => void;
+  onTransferApplied?: (before:StemPair,after:StemPair,time:number) => void;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
 
@@ -50,6 +53,7 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
   accentColor,
   onNewStemCreated,
   onTransferRequested,
+  onTransferApplied,
   onNotify,
 }) => {
   const t = (key: string) => getTranslation(lang, key);
@@ -61,6 +65,12 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [selection,setSelection]=useState<TransferRange|null>(null);
+  const [draftRange,setDraftRange]=useState<TransferRange|null>(null);
+  const drag=useRef<{id:number;x:number;time:number;moved:boolean}|null>(null);
+  const suppressClick=useRef(false);
+  const transferInFlight=useRef(false);
+  const [transferring,setTransferring]=useState(false);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [showKaraokeModal, setShowKaraokeModal] = useState(false);
@@ -111,6 +121,10 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
   const playbackSettings=useRef({pitch:0,tempo:1,volume:1,muted:false});
   playbackSettings.current={pitch:pitchShift,tempo:tempoFactor,volume,muted:isMuted};
   const resumePreviewRef=useRef(false);
+  useStudioPlaybackStop(() => {
+    resumePreviewRef.current = false;
+    wsRef.current?.pause();
+  });
   const previewBusyRef=useRef(false);
   const previewPositionRef=useRef(0);
 
@@ -155,9 +169,7 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
     ws.on('play', () => setIsPlaying(true));
     ws.on('pause', () => setIsPlaying(false));
 
-    ws.on('audioprocess', () => {
-      setCurrentTime(ws.getCurrentTime());
-    });
+    ws.on('timeupdate',setCurrentTime);
 
     ws.on('finish', () => {
       setIsPlaying(false);
@@ -279,6 +291,38 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
   };
 
   const isVocal = stem.toLowerCase().includes('vocal') || stem.toLowerCase().includes('vox');
+  const canSelect=Boolean(isVocal&&onTransferRequested&&duration>0&&!preparingPitch&&!pitchError&&!transferring);
+  const transferTarget=matchedInstrumental(stem,allStems??[]);
+  const marked=draftRange??selection;
+  const atPointer=(e:React.PointerEvent<HTMLDivElement>)=>{
+    const rect=e.currentTarget.getBoundingClientRect();
+    return Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width))*duration;
+  };
+  const openTransfer=()=>{
+    wsRef.current?.pause();
+    onTransferRequested?.(selection?.start??wsRef.current?.getCurrentTime()??0,selection??undefined);
+  };
+  const listenToSelection=()=>{
+    const player=wsRef.current;
+    if(!player||!selection)return;
+    stopStudioPlayback();
+    void player.play(selection.start,selection.end).catch(()=>onNotify('error',lang==='tr'?'Seçim oynatılamadı':'Could not play selection'));
+  };
+  const quickTransfer=async()=>{
+    if(!selection||!transferTarget||!onTransferApplied||transferInFlight.current)return;
+    const pair={vocal:stem,instrumental:transferTarget};
+    transferInFlight.current=true;setTransferring(true);
+    stopStudioPlayback();
+    try{
+      const result=await transferStemSelection(pair,selection,{amount:1,scope:'selected'});
+      onTransferApplied(pair,{vocal:result.vocal,instrumental:result.instrumental},result.start);
+      onNotify('success',lang==='tr'?'Seçim enstrümana aktarıldı':'Selection transferred');
+    }catch(error){
+      onNotify('error',lang==='tr'?'Aktarım başarısız':'Transfer failed',(error as Error).message);
+    }finally{
+      transferInFlight.current=false;setTransferring(false);
+    }
+  };
   const isInst = stem.toLowerCase().includes('instrumental') || stem.toLowerCase().includes('inst') || stem.toLowerCase().includes('other');
 
   // New Feature States
@@ -400,7 +444,54 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
       <div className="track-playback">
         {preparingPitch&&<p role="status" className="flex items-center gap-2 text-xs text-preset"><Loader2 size={14} className="animate-spin"/>{pitchProgress||'Ton hazırlanıyor · Tempo korunuyor…'}</p>}
         {pitchError&&<div role="alert" className="text-xs text-rose-300">{pitchError} <button className="underline" onClick={()=>setPreviewRetry(value=>value+1)}>Tekrar dene</button></div>}
-        <div ref={containerRef} className="w-full cursor-pointer" />
+        <div className={cn('relative w-full',canSelect?'cursor-crosshair select-none':'cursor-pointer')}
+          onPointerDown={e=>{
+            suppressClick.current=false;
+            if(!canSelect||e.button!==0||e.pointerType==='touch')return;
+            drag.current={id:e.pointerId,x:e.clientX,time:atPointer(e),moved:false};
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={e=>{
+            const gesture=drag.current;
+            if(!gesture||gesture.id!==e.pointerId)return;
+            if(!gesture.moved&&Math.abs(e.clientX-gesture.x)<4)return;
+            if(!gesture.moved)wsRef.current?.pause();
+            gesture.moved=true;
+            setDraftRange(waveformRange(gesture.time,atPointer(e),duration));
+          }}
+          onPointerUp={e=>{
+            const gesture=drag.current;
+            if(!gesture||gesture.id!==e.pointerId)return;
+            drag.current=null;
+            suppressClick.current=true;
+            setDraftRange(null);
+            const end=atPointer(e);
+            if(!gesture.moved){wsRef.current?.setTime(end);return;}
+            const range=waveformRange(gesture.time,end,duration);
+            if(range){setSelection(range);wsRef.current?.setTime(range.start);}
+          }}
+          onLostPointerCapture={()=>{drag.current=null;setDraftRange(null);}}
+          onClickCapture={e=>{
+            if(suppressClick.current){suppressClick.current=false;e.stopPropagation();}
+          }}>
+          <div ref={containerRef} className="w-full" />
+          {marked&&duration>0&&<div aria-hidden="true" className="pointer-events-none absolute inset-y-0 rounded-sm border-x-2 border-preset bg-preset/20"
+            style={{left:`${marked.start/duration*100}%`,width:`${(marked.end-marked.start)/duration*100}%`}} />}
+        </div>
+        {isVocal&&onTransferRequested&&duration>0&&(selection?
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+            <span aria-live="polite" className="text-xs font-mono text-preset">{selection.start.toFixed(2)}–{selection.end.toFixed(2)} {lang==='tr'?'sn':'s'}</span>
+            <button type="button" className={toolButton} disabled={!canSelect} onClick={listenToSelection}><Play size={14}/>{lang==='tr'?'Seçimi dinle':'Play selection'}</button>
+            {transferTarget&&onTransferApplied?
+              <button type="button" className={cn(toolButton,'border-preset/30 bg-preset/10 text-preset')} disabled={!canSelect} onClick={()=>void quickTransfer()}>
+                {transferring?<Loader2 size={14} className="animate-spin"/>:<ArrowRightLeft size={14}/>}
+                {lang==='tr'?'Enstrümana aktar · %100':'Transfer to instrumental · 100%'}
+              </button>:
+              <button type="button" className={toolButton} disabled={!canSelect} onClick={openTransfer}>{lang==='tr'?'Enstrüman kanalını seç':'Choose instrumental track'}</button>}
+            <button type="button" className="px-2 py-1 text-xs text-slate-300 hover:text-white disabled:opacity-50" disabled={transferring}
+              onClick={()=>{wsRef.current?.pause();setSelection(null);}}>{lang==='tr'?'Seçimi temizle':'Clear selection'}</button>
+          </div>:
+          <p className="text-xs text-slate-400">{lang==='tr'?'Aralık seçmek için vokal dalgası üzerinde sürükle.':'Drag across the vocal waveform to select a range.'}</p>)}
 
         {/* Player Controls */}
         <div className="flex items-center justify-between pt-1">
@@ -450,7 +541,7 @@ export const StemAudioPlayer: React.FC<StemAudioPlayerProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-4">
-        {isVocal&&onTransferRequested&&<button className={toolButton} onClick={()=>{wsRef.current?.pause();onTransferRequested(wsRef.current?.getCurrentTime()||0);}}><ArrowRightLeft size={15}/>Seç ve enstrümana aktar</button>}
+        {isVocal&&onTransferRequested&&<button className={toolButton} disabled={transferring} onClick={openTransfer}><ArrowRightLeft size={15}/>{selection?(lang==='tr'?'Aktarım ince ayarı':'Advanced transfer'):(lang==='tr'?'Seç ve enstrümana aktar':'Select and transfer')}</button>}
         {/* 1080p YouTube Karaoke Video Generator */}
         <button
           onClick={() => setShowKaraokeModal(true)}

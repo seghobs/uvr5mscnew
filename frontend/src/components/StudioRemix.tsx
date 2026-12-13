@@ -1,5 +1,6 @@
 'use client';
 
+import {useStudioPlaybackStop} from '@/lib/studio-playback';
 import React, { useState, useRef, useEffect } from 'react';
 import { Sliders, Play, Square, Sparkles, Loader2, Volume2 } from 'lucide-react';
 import { Language, AccentColor } from '@/lib/types';
@@ -278,6 +279,8 @@ export const StudioRemix: React.FC<StudioRemixProps> = ({
     offsetRef.current = 0;
     setPreviewTime(0);
   };
+
+  useStudioPlaybackStop(stopPreview);
 
   const handleVocalGainChange = (val: number) => {
     setVocalGain(val);

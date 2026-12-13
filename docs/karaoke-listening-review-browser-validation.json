@@ -1,0 +1,11 @@
+{
+  "reference_occurrence_does_not_approve_target": true,
+  "slow_playback_preserves_approval_gate": true,
+  "native_audio_completed_before_approval": true,
+  "interrupted_playback_rejected": true,
+  "edited_bounds_invalidate_listening": true,
+  "changed_row_invalidates_listening": true,
+  "approved_word_manual_and_row_locked": true,
+  "browser_errors": [],
+  "saved_user_records_modified": false
+}

@@ -1,9 +1,12 @@
 'use client';
 
+import {stopStudioPlayback, useStudioPlaybackStop} from '@/lib/studio-playback';
 import { EditHistory, protectLockedRows, segmentSignature } from '@/lib/edit-history';
 import { registerProjectFlusher, projectStorage, flushProjects } from '@/lib/project-storage';
 
 import {StudioSelect} from './StudioSelect';
+import {KaraokeListeningReview} from './KaraokeListeningReview';
+import {approveListeningReview} from '@/lib/listening-review';
 import {parseSongMetadata} from '@/lib/song-metadata';
 import {updateLyricInput} from '@/lib/lyric-input';
 
@@ -180,6 +183,9 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   const toggleRowLock=(index:number)=>commitSegments(committedSegments.current.map((row,i)=>i===index?{...row,locked:!row.locked}:row),true);
   const [showClearLyrics, setShowClearLyrics] = useState(false);
   const [clearingLyrics, setClearingLyrics] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const studioSurface = useRef<HTMLDivElement>(null);
+  useEffect(() => setMinimized(false), [isOpen, vocalStem, instStem]);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [lyricsProgress,setLyricsProgress] = useState('Vokal ve sözler kontrol ediliyor...');
   const [alignmentError,setAlignmentError] = useState('');
@@ -223,7 +229,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const saved = projectStorage.getItem('uvr-alignment-language:' + (vocalStem || instStem));
-    setAlignmentLanguage(saved && ['auto','tr','kmr','az','en'].includes(saved) ? saved : 'auto');
+    setAlignmentLanguage(saved && ['auto','tr','kmr','az','en','ru'].includes(saved) ? saved : 'auto');
   }, [isOpen, vocalStem, instStem]);
   const selectAlignmentLanguage = (language: string) => {
     setAlignmentLanguage(language);
@@ -454,23 +460,31 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     const rowNumber=index+1;
     setBulkBindingProblems(problems => problems.filter(problem => Number(/^Satır\s+(\d+)\s*:/i.exec(problem)?.[1]) !== rowNumber));
   };
-  const approveAllTimedWords = () => {
-    let approved=0;
-    let previousEnd=0;
-    const next=segmentsRef.current.map(segment => {
-      const segmentIsValid=Number.isFinite(segment.start)&&Number.isFinite(segment.end)&&segment.start>=0&&segment.end>segment.start;
-      const words=(segment.words||[]).map(word => {
-        const valid=segmentIsValid&&Number.isFinite(word.start)&&Number.isFinite(word.end)&&word.start>=segment.start-1e-7&&word.end<=segment.end+1e-7&&word.end>word.start&&word.start>=previousEnd-1e-7;
-        if(Number.isFinite(word.end))previousEnd=Math.max(previousEnd,word.end);
-        if(!valid||(!word.needs_review&&word.timing_source!=='estimated'))return word;
-        approved++;
-        return {...word,timing_source:'manual' as const,needs_review:false};
-      });
-      return {...segment,words};
-    });
-    if(!approved){onNotify('info','Onaylanacak süre bulunamadı','Eksik veya çakışan süreler otomatik onaylanmaz.');return;}
-    setSegments(next);
-    onNotify('success','Zamanlamalar onaylandı',`${approved} kelimenin zaman kontrol işareti kaldırıldı.`);
+  const pauseKaraokePlayback = () => {
+    stopWordPreview();
+    audioRef.current?.pause();
+    wordPreviewEndRef.current = null;
+    linePreviewEndRef.current = null;
+    loopLineRef.current = null;
+    setLoopLineIndex(null);
+    setActivePlayingIndex(null);
+    setIsPlaying(false);
+  };
+  useStudioPlaybackStop(pauseKaraokePlayback);
+
+  const minimizeStudio = () => {
+    studioSurface.current?.querySelectorAll<HTMLMediaElement>('audio, video').forEach(media => media.pause());
+    pauseKaraokePlayback();
+    liveCaptureRef.current = null;
+    setIsSpacePressed(false);
+    setIsLiveSyncMode(false);
+    setMinimized(true);
+  };
+
+  const [showListeningReview,setShowListeningReview]=useState(false);
+  useEffect(()=>setShowListeningReview(false),[isOpen,vocalStem,instStem]);
+  const openListeningReview=()=>{
+    stopWordPreview();audioRef.current?.pause();setIsPlaying(false);setShowListeningReview(true);
   };
 
   // Stop audio on close
@@ -721,7 +735,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     }
   };
   useEffect(()=>{
-    if(!isOpen||loadingLyrics||(!isLiveSyncMode&&!liveSyncFinishedRef.current&&(activeTab!=='lyrics'||passageRow||showReferenceModal||showPasteModal)))return;
+    if(!isOpen||minimized||loadingLyrics||(!isLiveSyncMode&&!liveSyncFinishedRef.current&&(activeTab!=='lyrics'||passageRow||showReferenceModal||showPasteModal)))return;
     const typing=()=>{const el=document.activeElement as HTMLElement|null;return !!el&&(el.isContentEditable||['INPUT','TEXTAREA','SELECT'].includes(el.tagName));};
     const down=(e:KeyboardEvent)=>{
       if((e.target as Element|null)?.closest?.('[data-studio-select]'))return;
@@ -770,7 +784,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     const blur=()=>{if(liveGesture==='hold')liveCaptureRef.current=null;liveSpaceHandledRef.current=false;setIsSpacePressed(false);};
     window.addEventListener('keydown',down,true);window.addEventListener('keyup',up,true);window.addEventListener('blur',blur);
     return ()=>{window.removeEventListener('keydown',down,true);window.removeEventListener('keyup',up,true);window.removeEventListener('blur',blur);};
-  },[isOpen,activeTab,isLiveSyncMode,liveSyncIndex,liveGesture,loadingLyrics,isPlaying,passageRow,showReferenceModal,showPasteModal]);
+  },[isOpen,minimized,activeTab,isLiveSyncMode,liveSyncIndex,liveGesture,loadingLyrics,isPlaying,passageRow,showReferenceModal,showPasteModal]);
 
   const handleLiveSyncPrev = () => {
     liveCaptureRef.current=null;setIsSpacePressed(false);
@@ -819,6 +833,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     if(active&&!active.signal.aborted)return;
     if(active?.signal.aborted)bulkBindingAbort.current=null;
     const controller=new AbortController();bulkBindingAbort.current=controller;
+    stopStudioPlayback();
     setBulkBindingStatus('Hazırlanıyor…');setBulkBindingProblems([]);
     audioRef.current?.pause();stopWordPreview();liveCaptureRef.current=null;setIsLiveSyncMode(false);
     let completed=0,skipped=0,partial=0;
@@ -1027,7 +1042,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   };
   useEffect(()=>{if(!isOpen)return;return registerProjectFlusher(()=>flushCurrentProject());},[vocalStem,instStem,isOpen,selectedLyricsLang]);
   useEffect(()=>{
-    if(!isOpen)return;
+    if(!isOpen||minimized)return;
     const handleHistoryKey=(event:KeyboardEvent)=>{
       if(!(event.ctrlKey||event.metaKey)||passageRow!==null)return;
       if((event.target as HTMLElement)?.closest?.('input,textarea,[contenteditable="true"]'))return;
@@ -1035,7 +1050,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
       if(key==='z'||key==='y'){event.preventDefault();event.stopPropagation();restoreEdit(key==='y'||event.shiftKey?'redo':'undo');}
     };
     window.addEventListener('keydown',handleHistoryKey,true);return()=>window.removeEventListener('keydown',handleHistoryKey,true);
-  },[isOpen,isLiveSyncMode,passageRow]);
+  },[isOpen,minimized,isLiveSyncMode,passageRow]);
 
   useEffect(() => () => { lyricsRequestRef.current++; }, [isOpen, vocalStem, instStem]);
 
@@ -1048,6 +1063,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   ) => {
     const requestId = ++lyricsRequestRef.current;
     const editorSnapshot=JSON.stringify(segmentsRef.current);
+    stopStudioPlayback();
     setLoadingLyrics(true);
     setLyricsProgress('Vokal ve sözler kontrol ediliyor...');
     setLyricsProgressPercent(0);
@@ -1109,6 +1125,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     const requestId=++lyricsRequestRef.current;
     const snapshot=JSON.parse(JSON.stringify(segmentsRef.current)) as LyricSegment[];
     setAlignmentError('');
+    stopStudioPlayback();
     setLoadingLyrics(true);setLyricsProgress('Verdiğiniz sözler senkronlanıyor…');setLyricsProgressPercent(0);
     setLiveLyricsSegments([]);setLyricsQueue({position:1,total:1,ahead:0,remaining:0});
     audioRef.current?.pause();stopWordPreview();liveCaptureRef.current=null;setIsLiveSyncMode(false);
@@ -1286,6 +1303,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   };
 
   const playWord = async (segIdx: number, wordIdx: number) => {
+    setShowListeningReview(false);
     editedPlaybackStartRef.current = null;
     if (loadingLyrics) return;
     const word = segments[segIdx]?.words?.[wordIdx];
@@ -1604,6 +1622,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
   // Playback Controls
   const toggleMasterPlay = () => {
+    setShowListeningReview(false);
     stopWordPreview();
     if (!audioRef.current) return;
     if (isPlaying) {
@@ -1668,6 +1687,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   };
 
   const playLine = (index: number) => {
+    setShowListeningReview(false);
     editedPlaybackStartRef.current = null;
     stopWordPreview();
     if (!audioRef.current || !segments[index]) return;
@@ -1702,6 +1722,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   };
 
   const playRow = (index: number) => {
+    setShowListeningReview(false);
     playLine(index);
   };
 
@@ -1765,6 +1786,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   };
 
   const toggleLoopLine = (index: number) => {
+    setShowListeningReview(false);
     if (loopLineIndex === index) {
       setLoopLineIndex(null);
     } else {
@@ -1786,6 +1808,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
   const reviewAllWithAI = async () => {
     const requestId=++lyricsRequestRef.current;
+    stopStudioPlayback();
     setLoadingLyrics(true);setLyricsProgress('Gemini tüm satırları inceliyor...');
     stopWordPreview();audioRef.current?.pause();
     try{
@@ -1803,6 +1826,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
   const extractWithGemini = async () => {
     const requestId=++lyricsRequestRef.current;
+    stopStudioPlayback();
     setLoadingLyrics(true);setLyricsProgress('Gemini vokal kaydını dinliyor...');setAITranscriptDraft(null);
     stopWordPreview();audioRef.current?.pause();
     try{
@@ -1834,6 +1858,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     if (issues.length) { onNotify("warning", "Önce kelime zamanlarını hizalayın", issues.slice(0, 3).join(" / ")); return; }
     stopWordPreview();
     if (audioRef.current) audioRef.current.pause();
+    stopStudioPlayback();
     setRendering(true);
     setRenderStatusMsg('GPU render için sahne hazırlanıyor…');
     setVideoRenderError('');
@@ -1899,8 +1924,28 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
 
   const currentSyncSegment = segments[liveSyncIndex];
 
+  const backgroundTask = backgroundLyricsTasks[0];
+  const taskMessage = rendering ? renderStatusMsg : bulkBindingStatus ||
+    (loadingLyrics ? lyricsProgress : backgroundTask?.message) || 'Stüdyoyu aç';
+  const taskProgress = loadingLyrics ? lyricsProgressPercent : backgroundTask?.progress;
+
   return createPortal(
-    <div className="fixed inset-0 z-[99999] flex items-center justify-center p-1.5 sm:p-3 bg-[#050608]/95 backdrop-blur-2xl animate-fade-in">
+    <>
+    {minimized && (
+      <div className="fixed bottom-4 right-4 z-[99999] max-w-[calc(100vw-2rem)]">
+        <button type="button" onClick={() => setMinimized(false)}
+          className="karaoke-action flex max-w-full items-center gap-3 rounded-xl border-white/15 !bg-[#211d2d] px-4 py-3 text-left shadow-2xl"
+          aria-label="Karaoke Stüdyosu’nu geri aç">
+          <Video size={18} className="shrink-0 text-indigo-300" />
+          <span className="min-w-0">
+            <span className="block font-semibold text-white">Karaoke Stüdyosu</span>
+            <span className="block truncate text-xs text-zinc-300" role="status">{taskMessage}</span>
+          </span>
+          {typeof taskProgress === 'number' && <span className="shrink-0 text-indigo-200">%{Math.round(taskProgress)}</span>}
+        </button>
+      </div>
+    )}
+    <div ref={studioSurface} inert={minimized} style={minimized ? {display: 'none'} : undefined} className="fixed inset-0 z-[99999] flex items-center justify-center p-1.5 sm:p-3 bg-[#050608]/95 backdrop-blur-2xl animate-fade-in">
       <div className="relative w-full max-w-[1840px] bg-[#1b1823] border border-white/10 rounded-[22px] shadow-2xl overflow-hidden flex flex-col h-[97dvh] max-h-[97dvh]">
         {/* Modal Header */}
         <div className="px-5 sm:px-8 py-3 shrink-0 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
@@ -1924,6 +1969,10 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+          <button type="button" onClick={minimizeStudio} className="karaoke-action"
+            aria-label="Simge durumuna küçült" title="Simge durumuna küçült">
+            <span aria-hidden="true" className="text-lg leading-none">−</span>
+          </button>
           <button type="button" onClick={()=>window.dispatchEvent(new Event('uvr-restart-request'))}
             className="karaoke-action" title="Çalışmayı kaydet, derle ve uygulamayı yeniden başlat">
             <RotateCcw size={16}/><span>Restart</span>
@@ -1965,10 +2014,12 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                 <option value="kmr">Kürtçe (Kurmancî)</option>
                 <option value="az">Azərbaycan dili (Azerbaycanca)</option>
                 <option value="en">English (İngilizce)</option>
+                <option value="ru">Русский (Rusça)</option>
               </StudioSelect>
             </div>
             <button disabled={loadingLyrics || !!bulkBindingStatus || !segments.some(s=>s.text.trim()&&!isInstrumentalRow(s))} onClick={()=>void alignSuppliedLyrics()} className="karaoke-action karaoke-action-primary">{loadingLyrics?<Loader2 size={16} className="animate-spin"/>:<Wand2 size={16}/>} {loadingLyrics ? 'İşleniyor…' : 'Otomatik senkronla ve bağla'}</button>
             <button disabled={loadingLyrics || !!bulkBindingStatus || !segments.length} onClick={()=>void bindEveryRow()} className="karaoke-action"><Radio size={16}/>{bulkBindingStatus || 'Tüm satırların ses parçalarını bağla'}</button>
+            {activeTab==='lyrics'&&<button disabled={loadingLyrics||!!bulkBindingStatus||!segments.length} onClick={()=>showListeningReview?setShowListeningReview(false):openListeningReview()} className={cn('karaoke-action',showListeningReview&&'karaoke-action-selected')}>Dinleme kontrolü</button>}
             {activeTab==='verify'&&<button disabled={loadingLyrics} onClick={()=>setShowReferenceModal(true)} className="karaoke-action"><Database size={16}/>Sözleri bul ve karşılaştır</button>}
             <button aria-expanded={showAdvancedTools} aria-controls="karaoke-tools" onClick={() => setShowAdvancedTools(!showAdvancedTools)} className={cn('karaoke-action',showAdvancedTools && 'karaoke-action-selected')}><Sliders size={16}/>Diğer araçlar <ChevronDown className={cn('h-3.5 w-3.5 transition-transform',showAdvancedTools && 'rotate-180')}/></button>
             <button disabled={cancellingAllTasks} onClick={()=>void cancelAllTasks()} className="karaoke-action karaoke-action-danger sm:ml-auto">{cancellingAllTasks?<Loader2 size={15} className="animate-spin"/>:<X size={15}/>} {cancellingAllTasks?'Sonlandırılıyor…':'Tüm görevleri sonlandır'}</button>
@@ -1984,11 +2035,18 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
         </div>}
         {activeTab === 'lyrics' && (renderErrors.length > 0 || syncIssues.length > 0) && <div role="status" className="flex items-center justify-between gap-3 border-b border-white/5 bg-amber-400/5 px-6 py-2 text-xs text-amber-200">
           <span>{renderErrors.length ? `${renderErrors.length} zamanlama sorunu · ${renderErrors[0]}` : `${syncIssues.length} dinleme kontrolü bekliyor; video oluşturabilirsin. Süresi bulunamayan kelimeler beyaz kalır, bağlı kelimeler zamanında renklenir.`}</span>
-          <div className="flex shrink-0 items-center gap-3"><button className="rounded border border-emerald-300/40 bg-emerald-400/10 px-2 py-1 font-semibold text-emerald-100 hover:bg-emerald-400/20" onClick={approveAllTimedWords}>Tümünü onayla</button><button className="underline underline-offset-4" onClick={() => {
+          <div className="flex shrink-0 items-center gap-3"><button className="rounded border border-emerald-300/40 bg-emerald-400/10 px-2 py-1 font-semibold text-emerald-100 hover:bg-emerald-400/20" disabled={loadingLyrics||!!bulkBindingStatus} onClick={openListeningReview}>Dinleyerek kontrol et</button><button className="underline underline-offset-4" onClick={() => {
             const target = timingIssueTarget(renderErrors[0] || syncIssues[0]);
             if (target && segments[target.row]) {setExpandedWordRow(target.row); setSelectedWordIndex(target.word); rowRefs.current[target.row]?.scrollIntoView({block: 'center', behavior: 'smooth'});}
           }}>İlk uyarıya git</button></div>
         </div>}
+
+        {activeTab==='lyrics'&&showListeningReview&&<KaraokeListeningReview rows={segments} source={vocalStem||instStem} duration={duration}
+          disabled={loadingLyrics||!!bulkBindingStatus||isLiveSyncMode} onClose={()=>setShowListeningReview(false)}
+          onApprove={(snapshot,target,start,end)=>{
+            const next=approveListeningReview(segmentsRef.current,snapshot,target,start,end,duration);
+            commitSegments(next,true);
+          }}/>}
 
         {activeTab !== 'video' && bulkBindingProblems.length>0 && <details className="shrink-0 border-b border-amber-400/15 px-6 py-2 text-xs text-amber-200"><summary className="cursor-pointer">{bulkBindingProblems.length} satır bağlanamadı · Ayrıntıları göster</summary><ul className="mt-2 max-h-28 overflow-y-auto space-y-1">{bulkBindingProblems.map(problem=>{
           const rowNumber=Number(/^Satır\s+(\d+)\s*:/i.exec(problem)?.[1]);
@@ -3319,6 +3377,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
       {showReferenceModal && <LyricsReferenceModal key={vocalStem || instStem} sourceFile={vocalStem || instStem} duration={duration} segments={segments} onClose={() => setShowReferenceModal(false)} onApply={async (snapshot, edits) => {
         if (JSON.stringify(snapshot) !== JSON.stringify(segments)) throw new Error('Sözler değişti; pencereyi yeniden açıp karşılaştırın.');
         const requestId = ++lyricsRequestRef.current;
+        stopStudioPlayback();
         setLoadingLyrics(true);
         stopWordPreview(); audioRef.current?.pause();
         try {
@@ -3430,7 +3489,8 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
           </div>
         </div>
       </div>}
-    </div>,
+    </div>
+    </>,
     document.body
   );
 };

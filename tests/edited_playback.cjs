@@ -4,7 +4,7 @@ const source=fs.readFileSync('frontend/src/components/KaraokeStudioModal.tsx','u
 const tree=ts.createSourceFile('modal.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function body(name){let value;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(tree)===name)value=n.initializer.getText(tree);ts.forEachChild(n,visit);}visit(tree);assert.ok(value);return ts.transpile(`const run=${value}; run;`,{target:ts.ScriptTarget.ES2020});}
 const audio={currentTime:23.262,pause(){},play(){this.playedAt=this.currentTime;return Promise.resolve();}};
-const context={audioRef:{current:audio},editedPlaybackStartRef:{current:null},loopLineRef:{current:0},wordPreviewEndRef:{current:30},linePreviewEndRef:{current:30},isPlaying:false,isLiveSyncMode:false,
+const context={setShowListeningReview:value=>assert.equal(value,false),audioRef:{current:audio},editedPlaybackStartRef:{current:null},loopLineRef:{current:0},wordPreviewEndRef:{current:30},linePreviewEndRef:{current:30},isPlaying:false,isLiveSyncMode:false,
  segments:[{words:[{start:25,end:56.063}]}],getSegmentWords:s=>s.words,stopWordPreview(){},setActivePlayingIndex(){},setIsPlaying(){},setLoopLineIndex(){},setActivePlayingWord(){},setCurrentTime(t){context.position=t;},setSegments(){}};
 vm.createContext(context);
 const edit=vm.runInContext(body('handleWordTimeChange'),context);

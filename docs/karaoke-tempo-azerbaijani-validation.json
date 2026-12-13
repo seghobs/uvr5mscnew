@@ -1,0 +1,11 @@
+{
+  "before_revision": "5",
+  "after_revision": "6",
+  "initial_review_words": 6,
+  "remaining_review_words": 5,
+  "missing_words": 0,
+  "render_errors": [],
+  "tempo_phrase_attempts": 32,
+  "human_accuracy_measured": false,
+  "confidence_guaranteed": false
+}

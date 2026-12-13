@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parent
 
 
 @contextmanager
-def build_lock(root=ROOT,name='source-build.lock'):
+def build_lock(root=ROOT,name='source-build.lock', *, blocking=True):
     folder=root/'.runtime';folder.mkdir(exist_ok=True)
     with (folder/name).open('a+b') as handle:
         handle.write(b'0');handle.flush();handle.seek(0)
@@ -23,11 +23,12 @@ def build_lock(root=ROOT,name='source-build.lock'):
             while True:
                 try:msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1);break
                 except OSError:
+                    if not blocking:raise BlockingIOError(name)
                     if time.monotonic()>deadline:raise RuntimeError('Derleme kilidi zaman aşımı')
                     time.sleep(.5);handle.seek(0)
         else:
             import fcntl
-            fcntl.flock(handle,fcntl.LOCK_EX)
+            fcntl.flock(handle,fcntl.LOCK_EX if blocking else fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:yield
         finally:
             handle.seek(0)

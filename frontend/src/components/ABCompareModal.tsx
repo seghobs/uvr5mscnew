@@ -1,5 +1,6 @@
 'use client';
 
+import {useStudioPlaybackStop} from '@/lib/studio-playback';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -45,6 +46,11 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
   const [isMuted, setIsMuted] = useState(false);
 
   // Audio Context & Analyser
+  const playbackRequest = useRef(0);
+  useStudioPlaybackStop(() => {
+    playbackRequest.current++;
+    setIsPlaying(false);
+  });
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const sourceARef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -212,9 +218,11 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
   // Synchronized Play / Pause
   const handleTogglePlay = async () => {
     initAudioNodes();
+    const request = ++playbackRequest.current;
     if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
       await audioCtxRef.current.resume();
     }
+    if (request !== playbackRequest.current) return;
 
     if (!audioRefA.current || !audioRefB.current) return;
 
@@ -229,7 +237,7 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
 
       try {
         await Promise.all([audioRefA.current.play(), audioRefB.current.play()]);
-        setIsPlaying(true);
+        if (request === playbackRequest.current) setIsPlaying(true);
       } catch (err) {
         console.warn('Playback error:', err);
       }

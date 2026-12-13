@@ -1,7 +1,9 @@
 """Build beside the running frontend, then restart this checkout's services."""
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -148,9 +150,29 @@ def start_frontend(environment):
     raise RuntimeError('Frontend zamanında yanıt vermedi.')
 
 
+def prune_restart_builds(active, previous):
+    """Keep the serving build and its rollback build."""
+    frontend = ROOT/'frontend'
+    if frontend.resolve() != frontend or not (frontend/active/'BUILD_ID').is_file():
+        return
+    candidates = frontend.glob('.next-restart-*')
+    for candidate in candidates:
+        if candidate.name in (active, previous):
+            continue
+        if not re.fullmatch(
+            r'\.next-restart-(?:startup-)?[0-9a-f]{32}', candidate.name
+        ):
+            continue
+        try:
+            if candidate.is_dir() and candidate.resolve() == candidate:
+                shutil.rmtree(candidate)
+        except OSError:
+            logging.warning('Eski frontend derlemesi temizlenemedi: %s', candidate.name, exc_info=True)
+
+
 def run(identifier):
     import service_control as service
-    from studio_build import fingerprint,record
+    from studio_build import build_lock,fingerprint,record
     try:
         wait_idle(identifier)
         digest=fingerprint(ROOT)
@@ -171,7 +193,12 @@ def run(identifier):
             except Exception:
                 start_frontend(old_environment)
                 raise
-            record(environment,digest,ROOT)
+            with build_lock(ROOT):
+                record(environment,digest,ROOT)
+                try:
+                    prune_restart_builds(environment['UVR_NEXT_DIST'], old_environment['UVR_NEXT_DIST'])
+                except OSError:
+                    logging.warning('Eski frontend derlemeleri listelenemedi.', exc_info=True)
             update(identifier, 'completed', 'Uygulama hazır; çalışma alanı geri yükleniyor…')
             from studio_build import start_watcher
             start_watcher()

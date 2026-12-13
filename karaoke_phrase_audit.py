@@ -15,25 +15,29 @@ def consensus(proposals,tolerance=.12):
     usable=[p for p in proposals if acoustic_probability(p)>=.55 and
             all(isinstance(p.get(k),(float,int)) and math.isfinite(p[k]) for k in ('start','end')) and
             0<=p['start']<p['end'] and not p.get('needs_review')]
-    # At most one vote per model/audio view; repeated contexts cannot vote twice.
-    unique={}
-    for p in usable:
-        identity=(p['model'],p['source'])
-        if identity not in unique or acoustic_probability(p)>acoustic_probability(unique[identity]):unique[identity]=p
-    usable=list(unique.values());groups=[]
-    for size in range(2,len(usable)+1):
-        for group in itertools.combinations(usable,size):
-            if len({p['model'] for p in group})<2:continue
-            if any(max(p[k] for p in group)-min(p[k] for p in group)>tolerance for k in ('start','end')):continue
-            rank=(len(group),len({p['source'] for p in group}),min(acoustic_probability(p) for p in group))
-            groups.append((rank,group))
+    # Preserve alternate occurrences until clustering. Global deduplication
+    # could discard the real shared occurrence for a slightly stronger isolated
+    # false peak. Deduplicate votes inside each time-compatible cluster instead.
+    groups=[]
+    for onset,offset in itertools.product({p['start'] for p in usable},{p['end'] for p in usable}):
+        unique={}
+        for p in usable:
+            if not onset<=p['start']<=onset+tolerance or not offset<=p['end']<=offset+tolerance:continue
+            identity=(p['model'],p['source'])
+            if identity not in unique or acoustic_probability(p)>acoustic_probability(unique[identity]):unique[identity]=p
+        group=list(unique.values())
+        if len({p['model'] for p in group})<2:continue
+        if any(max(p[k] for p in group)-min(p[k] for p in group)>tolerance for k in ('start','end')):continue
+        rank=(len({p['model'] for p in group}),len(group),min(acoustic_probability(p) for p in group))
+        groups.append((rank,group))
     if not groups:return None
     groups.sort(key=lambda x:x[0],reverse=True);rank,best=groups[0]
     start=sum(p['start'] for p in best)/len(best);end=sum(p['end'] for p in best)/len(best)
     # Equally supported but disjoint occurrences must not be decided by score.
     for other_rank,other in groups[1:]:
         if other_rank[:2]!=rank[:2]:continue
-        if abs(sum(p['start'] for p in other)/len(other)-start)>.16:return None
+        if (abs(sum(p['start'] for p in other)/len(other)-start)>.16 or
+                abs(sum(p['end'] for p in other)/len(other)-end)>.16):return None
     return {'start':start,'end':end,'probability':rank[2],'evidence':copy.deepcopy(list(best))}
 
 
@@ -67,7 +71,9 @@ def apply_phrase_audit(rows,candidates,duration):
                 word['needs_review']=True;continue
             word.update(start=vote['start'],end=vote['end'],probability=vote['probability'],timing_source='ctc',needs_review=False)
             word['timing_reference']={'method':'phrase_multimodel_consensus','acoustically_verified':True,'evidence':vote['evidence']}
-            word.pop('syllables',None)
+            word['alignment_audit'].update(status='agrees',previous_status='agrees' if matches else 'disagrees')
+            for field in ('syllables','syllable_reference','timing_parts','timing_parts_reference'):
+                word.pop(field,None)
             report['phrase_repaired_words']+=1
         valid=[w for w in row.get('words') or [] if w['end']>w['start']]
         if valid:row['start']=min(row['start'],valid[0]['start']);row['end']=max(row['end'],valid[-1]['end'])
@@ -92,7 +98,7 @@ def collect_phrase_evidence(vocal_path,original_path,rows,progress,language='tr'
         selected.append(item)
     sources=[('vocals',vocal_path)]
     if original_path and Path(original_path).is_file() and abs(sf.info(str(original_path)).duration-duration)<=.05:sources.append(('original',original_path))
-    models={'tr':('tr','tr_mms'),'kmr':('kmr','kmr_mms'),'en':('en','en_lv60'),'az':('az',)}[language]
+    models={'tr':('tr','tr_mms'),'kmr':('kmr','kmr_mms'),'en':('en','en_lv60'),'az':('az',),'ru':('ru',)}[language]
     evidence={}
     if not selected:return evidence,report
     with RefinementSession() as session:

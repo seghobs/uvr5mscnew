@@ -21,6 +21,7 @@ import { NavigationTabs } from '@/components/NavigationTabs';
 import { UploadZone, UploadedItem } from '@/components/UploadZone';
 import { ModelConfiguration } from '@/components/ModelConfiguration';
 import { StemTransferModal, type StemPair } from '@/components/StemTransferModal';
+import type {TransferRange} from '@/lib/stem-transfer';
 import { StemAudioPlayer } from '@/components/StemAudioPlayer';
 import { OriginalAudioPlayer } from '@/components/OriginalAudioPlayer';
 import { StudioRemix } from '@/components/StudioRemix';
@@ -125,7 +126,7 @@ export default function StudioPage() {
     return () => clearInterval(timer);
   }, [isProcessing]);
   const [separatedStems, setSeparatedStems] = useState<string[]>([]);
-  const [transferSelection,setTransferSelection]=useState<{vocal:string;time:number}|null>(null);
+  const [transferSelection,setTransferSelection]=useState<{vocal:string;time:number;range?:TransferRange}|null>(null);
   const applyStemTransfer=(before:StemPair,after:StemPair,time:number)=>{
     const replace=(stems:string[])=>stems.map(name=>name===before.vocal?after.vocal:name===before.instrumental?after.instrumental:name);
     for(const name of [after.vocal,after.instrumental])sessionStorage.setItem('uvr-restart-player:'+name,JSON.stringify({time,karaoke:false}));
@@ -524,7 +525,8 @@ export default function StudioPage() {
                         key={stem}
                         stem={stem}
                         allStems={separatedStems}
-                        onTransferRequested={/vocal|vox/i.test(stem)&&separatedStems.some(name=>/instrumental|\(instrument\)|\(other\)/i.test(name))?(time)=>setTransferSelection({vocal:stem,time}):undefined}
+                        onTransferRequested={/vocal|vox/i.test(stem)&&separatedStems.some(name=>/instrumental|\(instrument\)|\(other\)/i.test(name))?(time,range)=>setTransferSelection({vocal:stem,time,range}):undefined}
+                        onTransferApplied={applyStemTransfer}
                         lang={lang}
                         accentColor={accentColor}
                         onNewStemCreated={(newStem) => {
@@ -611,7 +613,7 @@ export default function StudioPage() {
         onNotify={addToast}
       />
 
-      {transferSelection&&<StemTransferModal vocal={transferSelection.vocal} initialTime={transferSelection.time} instrumentals={separatedStems.filter(name=>/instrumental|\(instrument\)|\(other\)/i.test(name))} onClose={()=>setTransferSelection(null)} onApply={applyStemTransfer}/>}
+      {transferSelection&&<StemTransferModal vocal={transferSelection.vocal} initialTime={transferSelection.time} initialRange={transferSelection.range} instrumentals={separatedStems.filter(name=>/instrumental|\(instrument\)|\(other\)/i.test(name))} onClose={()=>setTransferSelection(null)} onApply={applyStemTransfer}/>}
 
       {/* Floating Notifications */}
       <ToastContainer toasts={toasts} onDismiss={removeToast} />

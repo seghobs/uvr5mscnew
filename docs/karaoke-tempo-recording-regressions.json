@@ -1,0 +1,42 @@
+[
+  {
+    "recording": "AtlasStudio_Vocals_f8b6bb73c94d.wav",
+    "test_kind": "controlled_40ms_perturbation_of_three_existing_machine_words",
+    "selected_words": 3,
+    "remaining_selected_reviews": 0,
+    "rollback": {},
+    "render_errors": [],
+    "seconds": 23.33,
+    "saved_record_unchanged": true,
+    "human_accuracy_measured": false
+  },
+  {
+    "recording": "AtlasStudio_Vocals_35c859ddc0d7.wav",
+    "test_kind": "controlled_40ms_perturbation_of_three_existing_machine_words",
+    "selected_words": 3,
+    "remaining_selected_reviews": 0,
+    "rollback": {},
+    "render_errors": [],
+    "seconds": 38.02,
+    "saved_record_unchanged": true,
+    "human_accuracy_measured": false
+  },
+  {
+    "recording": "AtlasStudio_Vocals_0e450a0a9820.wav",
+    "test_kind": "controlled_40ms_perturbation_of_three_existing_machine_words",
+    "selected_words": 3,
+    "remaining_selected_reviews": 0,
+    "rollback": {},
+    "render_errors": [],
+    "seconds": 21.05,
+    "saved_record_unchanged": true,
+    "human_accuracy_measured": false
+  },
+  {
+    "test_kind": "known_instrumental_negative_control",
+    "words": 4,
+    "remaining_reviews": 4,
+    "rollback": {},
+    "human_accuracy_measured": false
+  }
+]

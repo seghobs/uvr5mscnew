@@ -31,7 +31,7 @@ import threading
 import html
 import hashlib
 import functools
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Request, WebSocket
 from fastapi.responses import FileResponse, RedirectResponse
@@ -438,14 +438,19 @@ def _cleanup_tasks():
             for tid, _ in sorted_ids[: len(tasks) - TASK_MAX_COUNT]:
                 tasks.pop(tid, None)
 
-from separation_checkpoint import SeparationTasks
+from separation_checkpoint import SeparationTasks, separation_job
 separation_tasks=SeparationTasks(Path(__file__).resolve().parent/'cache/separation_tasks.json')
 _separation_run_lock=threading.RLock()
 
 def serialized_separation(function):
     @functools.wraps(function)
-    def run(*args,**kwargs):
-        with _separation_run_lock:return function(*args,**kwargs)
+    def run(task_id,*args,**kwargs):
+        def committed():
+            with tasks_lock:
+                return tasks.get(task_id, {}).get('status') == 'completed'
+
+        with _separation_run_lock, separation_job(committed):
+            return function(task_id,*args,**kwargs)
     return run
 
 def _create_task(extra: dict = None) -> str:
@@ -2485,7 +2490,16 @@ def resume_persisted_lyrics_jobs():
 
 @app.on_event('startup')
 def resume_separation_jobs():
-    for identifier,task in separation_tasks.pending():
+    import logging
+    from job_cache import prune_stale_job_caches
+    pending = separation_tasks.pending()
+    try:
+        if not pending:
+            prune_stale_job_caches(Path(__file__).resolve().parent, 'separation_chunks')
+        prune_stale_job_caches(Path(__file__).resolve().parent, 'karaoke_blocks')
+    except OSError:
+        logging.warning('İş önbelleği listelenemedi.', exc_info=True)
+    for identifier,task in pending:
         task.update(message='Ayrıştırma kayıtlı ses parçalarından devam ediyor...',updated_at=time.time())
         with tasks_lock:tasks[identifier]=task
         payload=task['separation_request']
@@ -2674,9 +2688,11 @@ async def generate_visualizer_endpoint(req: VisualizerRequest):
             "-filter_complex", filter_complex,
             "-map", "[v]",
             "-map", "0:a",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
+            "-c:v", "h264_nvenc",
+            "-preset", "p4",
+            "-rc", "vbr",
+            "-cq", "22",
+            "-b:v", "0",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",
             "-b:a", "192k",
@@ -2751,19 +2767,21 @@ def _render_karaoke_scene(task_id,req,inst_path,output_path):
                design={key:style.model_dump() for key,style in req.design.items()})
     script=Path(__file__).resolve().parent/'frontend/scripts/render-karaoke-scene.mjs'
     from karaoke_render_cache import render_cache_key
+    from job_cache import job_cache
     root=script.parents[2]
     block_key=render_cache_key(root,inst_path,{k:v for k,v in scene.items() if k!='segments'})
-    block_cache=str(root/'cache'/'karaoke_blocks'/block_key) if block_key else None
-    with tempfile.TemporaryDirectory(prefix='uvr-scene-') as folder:
+    blocks = job_cache(root, 'karaoke_blocks', block_key, retire=not req.prepare_only) if block_key else nullcontext()
+    with blocks as block_cache, tempfile.TemporaryDirectory(prefix='uvr-scene-', ignore_cleanup_errors=True) as folder:
         folder=Path(folder)
+        environment = dict(os.environ, TEMP=str(folder), TMP=str(folder), TMPDIR=str(folder))
         config=folder/'job.json'
         config.write_text(json.dumps(dict(scene=scene,chrome=chrome,ffmpeg=ffmpeg,
                                          audio=str(inst_path.resolve()),output=str(output_path.resolve()) if output_path else None,
-                                         prepareOnly=req.prepare_only,blockCache=block_cache)),encoding='utf-8')
+                                         prepareOnly=req.prepare_only,blockCache=str(block_cache) if block_cache else None)),encoding='utf-8')
         log=folder/'render-error.log'
         with log.open('wb') as errors:
             with subprocess.Popen([node,str(script),str(config)],stdout=subprocess.PIPE,stderr=errors,
-                                  encoding='utf-8',creationflags=SUBPROCESS_FLAGS) as process:
+                                  encoding='utf-8',creationflags=SUBPROCESS_FLAGS,env=environment) as process:
                 for line in process.stdout:
                     try:progress=float(line.strip())
                     except ValueError:continue
@@ -2779,6 +2797,7 @@ def _render_karaoke_scene(task_id,req,inst_path,output_path):
 @cancellable_task
 def run_karaoke_video_task(task_id: str, req_data: dict):
     reserved_video = None
+    ass_path = None
     try:
         _update_task(task_id, status="processing", message="Karaoke ASS altyazıları oluşturuluyor...", progress=0.1)
         req = KaraokeVideoRequest(**req_data)
@@ -3061,6 +3080,12 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             except OSError:
                 pass
         _update_task(task_id, status="failed", error=str(e), message=f"Render Hatası: {e}")
+    finally:
+        if ass_path is not None:
+            try:
+                ass_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 @app.post("/generate_karaoke_video")
 async def generate_karaoke_video_endpoint(req: KaraokeVideoRequest, background_tasks: BackgroundTasks):
@@ -3257,4 +3282,4 @@ async def serve_index():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8000, ws_per_message_deflate=False)
