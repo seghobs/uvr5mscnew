@@ -1,5 +1,9 @@
 'use client';
 import YoutubePublish from './YoutubePublish';
+import {backendFetch} from '@/lib/backend-fetch';
+
+type SavedRender = {file:string;artist:string;title:string;size:number;modified:number;matched:boolean;
+  width?:number;height?:number;fps?:number;seconds?:number};
 
 import {stopStudioPlayback, useStudioPlaybackStop} from '@/lib/studio-playback';
 import { EditHistory, protectLockedRows, segmentSignature } from '@/lib/edit-history';
@@ -1849,6 +1853,48 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     title,artist,header_text:headerPrefix,show_header:showHeader,aspect_ratio:aspectRatio,
     design:designRef.current,quality:videoQuality,theme,
   });
+  const [exportsList,setExportsList]=useState<SavedRender[]>([]);
+  const [historyError,setHistoryError]=useState(false);
+  const [checkingHistory,setCheckingHistory]=useState(false);
+  const historyPanel=useRef<HTMLDivElement>(null);
+  const historyQuery=new URLSearchParams({project:instStem,artist,title}).toString();
+  const readHistory=async(signal?:AbortSignal):Promise<SavedRender[]>=>{
+    const res=await backendFetch('/api/karaoke/render-history?'+historyQuery,{signal,cache:'no-store'});
+    if(!res.ok)throw Error('Render geçmişi alınamadı.');
+    return res.json();
+  };
+  useEffect(()=>{
+    setExportsList([]);
+    setHistoryError(false);
+    if(!isOpen||activeTab!=='video'||rendering)return;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>{
+      readHistory(controller.signal).then(rows=>{
+        if(!controller.signal.aborted)setExportsList(rows);
+      }).catch(()=>{if(!controller.signal.aborted)setHistoryError(true)});
+    },250);
+    return ()=>{clearTimeout(timer);controller.abort()};
+  },[historyQuery,isOpen,activeTab,rendering]);
+  const requestRender=async()=>{
+    if(rendering||checkingHistory)return;
+    const panel=historyPanel.current;
+    setCheckingHistory(true);
+    try{
+      const rows=await readHistory();
+      if(!panel||panel!==historyPanel.current||panel.dataset.query!==historyQuery)return;
+      setExportsList(rows);
+      setHistoryError(false);
+      if(rows.length&&!window.confirm(rows.length+' kayıtlı video bulundu. En yenisi:\n'+rows[0].file+'\n\nMevcut videoyu kullanmak için İptal’e basın. Güncel ayarlarla render işlemine devam edilsin mi?')){
+        panel.scrollIntoView({block:'start'});
+        return;
+      }
+    }catch{
+      if(!panel||panel!==historyPanel.current||panel.dataset.query!==historyQuery)return;
+      setHistoryError(true);
+      if(!window.confirm('Önceki videolar kontrol edilemedi. Yine de render başlatılsın mı?'))return;
+    }finally{setCheckingHistory(false)}
+    await handleGenerateVideo();
+  };
   const handleGenerateVideo = async () => {
     if(coverLoading)return;
     if (segments.length === 0) {
@@ -3107,6 +3153,56 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
         {/* Tab 2: Video Customization & Render */}
         {activeTab === 'video' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0 custom-scrollbar">
+            <div ref={historyPanel} data-query={historyQuery} className="empty:hidden">
+              {historyError&&<p role="alert" className="text-sm text-amber-200">Önceki videolar kontrol edilemedi.</p>}
+              {exportsList.length>0&&<section className="rounded-2xl border border-violet-300/20 bg-violet-400/5 p-4">
+                <h3 className="text-sm font-bold text-violet-100">Kayıtlı videolar · {exportsList.length}</h3>
+                <p className="mt-1 text-xs text-zinc-300">Yeniden render almadan izleyebilir, indirebilir veya YouTube’a yükleyebilirsiniz. Son düzenlemeler eski videolarda olmayabilir.</p>
+                <div className="mt-3 max-h-52 overflow-y-auto custom-scrollbar divide-y divide-white/10">
+                  {exportsList.map(row=><div key={row.file} className="flex flex-wrap items-center gap-3 py-2 text-xs">
+                    <div className="min-w-0 flex-1 basis-60">
+                      <p className="break-words font-semibold text-white">{row.file}</p>
+                      <p className="mt-1 text-zinc-400">{row.matched?'Bu proje':'Ad eşleşmesi'} · {new Date(row.modified*1000).toLocaleString('tr-TR')} · {(row.size/1048576).toFixed(1)} MB
+                        {row.width&&` · ${row.width}×${row.height} · ${row.fps} FPS`}
+                      </p>
+                    </div>
+                    <button type="button" className="rounded-xl bg-violet-300 px-4 py-2 font-bold text-zinc-950" onClick={()=>{
+                      stopStudioPlayback();
+                      setVideoPlaybackFailed(false);
+                      setVideoFilename(row.file);
+                      setRenderHeading({artist:row.artist,song:row.title});
+                      setVideoUrl('/output/'+encodeURIComponent(row.file));
+                      requestAnimationFrame(()=>historyPanel.current?.scrollIntoView({block:'start'}));
+                    }}>{videoUrl&&videoFilename===row.file?'Seçili':'Videoyu kullan'}</button>
+                    <a className="rounded-xl border border-white/15 px-3 py-2 text-violet-200" href={'/output/'+encodeURIComponent(row.file)} download={row.file}>İndir</a>
+                  </div>)}
+                </div>
+              </section>}
+            </div>
+            {/* Video Preview Player (when rendered) */}
+            {videoUrl && (
+              <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 space-y-3 animate-fade-in">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                    <span className="text-xs font-bold text-emerald-300">{videoFilename}</span>
+                  </div>
+                  <a
+                    href={videoUrl}
+                    download={videoFilename}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg shadow-indigo-500/20 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Videoyu İndir (MP4)</span>
+                  </a>
+                </div>
+
+                <div className="rounded-2xl overflow-hidden border border-white/10 bg-black aspect-video max-h-64 flex items-center justify-center">
+                  {videoPlaybackFailed ? <p className="p-4 text-sm text-zinc-200">Tarayıcı MP4’ü oynatamadı. Dosyayı indirip video oynatıcıda açabilirsiniz.</p> : <video src={videoUrl} preload="metadata" onError={()=>setVideoPlaybackFailed(true)} controls className="w-full h-full object-contain" />}
+                </div>
+                <YoutubePublish key={videoFilename} file={videoFilename} {...renderHeading}/>
+              </div>
+            )}
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
             <KaraokeVideoPreview onPlay={()=>{audioRef.current?.pause();stopWordPreview();}} key={instStem} design={design} selected={editingDesign?selectedLayer:null} motionPreview={editingDesign?motionPreview:null} onSelect={setSelectedLayer} onTransform={transformDesign} onCommit={finishDesignDrag} file={instStem} segments={segments} theme={theme} aspectRatio={aspectRatio} header={showHeader ? [[artist.trim(),title.trim()].filter(Boolean).join(' - '),headerPrefix.trim()].filter(Boolean).join(' • ') : ''} />
             <div className="space-y-3">
@@ -3295,30 +3391,6 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
             </div>
             </div>
 
-            {/* Video Preview Player (when rendered) */}
-            {videoUrl && (
-              <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 space-y-3 animate-fade-in">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                    <span className="text-xs font-bold text-emerald-300">1080p Video Hazır!</span>
-                  </div>
-                  <a
-                    href={videoUrl}
-                    download={videoFilename}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg shadow-indigo-500/20 active:scale-95 transition-all cursor-pointer"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Videoyu İndir (MP4)</span>
-                  </a>
-                </div>
-
-                <div className="rounded-2xl overflow-hidden border border-white/10 bg-black aspect-video max-h-64 flex items-center justify-center">
-                  {videoPlaybackFailed ? <p className="p-4 text-sm text-zinc-200">Tarayıcı MP4’ü oynatamadı. Dosyayı indirip video oynatıcıda açabilirsiniz.</p> : <video src={videoUrl} poster={coverImage||undefined} onError={()=>setVideoPlaybackFailed(true)} controls className="w-full h-full object-contain" />}
-                </div>
-                <YoutubePublish key={videoFilename} file={videoFilename} {...renderHeading}/>
-              </div>
-            )}
           </div>
         )}
 
@@ -3349,8 +3421,8 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
             </button>
 
             <button
-              onClick={() => activeTab === 'verify' ? setActiveTab('lyrics') : activeTab === 'lyrics' ? setActiveTab('video') : void handleGenerateVideo()}
-              disabled={rendering || coverLoading || loadingLyrics || segments.length === 0 || (activeTab === 'video' && renderErrors.length > 0)}
+              onClick={() => activeTab === 'verify' ? setActiveTab('lyrics') : activeTab === 'lyrics' ? setActiveTab('video') : void requestRender()}
+              disabled={checkingHistory || rendering || coverLoading || loadingLyrics || segments.length === 0 || (activeTab === 'video' && renderErrors.length > 0)}
               className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg shadow-indigo-500/20 active:scale-95 transition-all disabled:opacity-50"
             >
               {rendering ? (
@@ -3361,7 +3433,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  <span>{activeTab === 'verify' ? 'Senkronu kontrol et' : activeTab === 'lyrics' ? 'Video tasarımına geç' : 'Videoyu oluştur · 1080p60'}</span>
+                  <span>{activeTab === 'verify' ? 'Senkronu kontrol et' : activeTab === 'lyrics' ? 'Video tasarımına geç' : checkingHistory?'Kontrol ediliyor…':exportsList.length?'Yeniden oluştur · 1080p60':'Videoyu oluştur · 1080p60'}</span>
                 </>
               )}
             </button>

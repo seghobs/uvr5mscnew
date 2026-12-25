@@ -129,6 +129,13 @@ UPLOAD_DIR = Path("uploads").resolve()
 OUTPUT_DIR = Path(core.out_dir).resolve()
 import youtube_studio
 app.include_router(youtube_studio.router(OUTPUT_DIR))
+from render_history import history, record_export
+
+
+@app.get('/api/karaoke/render-history')
+def karaoke_render_history(project: str, artist: str = '', title: str = ''):
+    return history(OUTPUT_DIR, project, artist, title)
+
 YTL_DIR = Path("ytdl").resolve()
 FAVORITES_DB_PATH = Path("assets/favorites.db").resolve()
 os.makedirs(YTL_DIR, exist_ok=True)
@@ -2829,6 +2836,7 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             if cached_video is not None:
                 with task_cancellation.commit():
                     name = cached_video.name
+                    record_export(cached_video, req)
                     _update_task(task_id,status='completed',progress=1.0,
                                  message='Aynı video yeniden kodlanmadan hazır.',video_file=name,
                                  download_url=f'/output/{quote(name,safe="")}')
@@ -2839,6 +2847,7 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
             with task_cancellation.commit():
                 attach_cover(reserved_video,req.cover_image)
                 remember_video(cache, reserved_video, key)
+                record_export(reserved_video, req)
                 name=reserved_video.name
                 _update_task(task_id,status='completed',progress=1.0,
                              message='Katmanlı karaoke videosu hazır.',video_file=name,
@@ -3062,6 +3071,7 @@ def run_karaoke_video_task(task_id: str, req_data: dict):
 
         from video_cover import attach_cover
         attach_cover(OUTPUT_DIR / out_video_name,req.cover_image)
+        record_export(OUTPUT_DIR / out_video_name, req)
 
         _update_task(
             task_id, 
