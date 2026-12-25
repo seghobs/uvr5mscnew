@@ -2525,6 +2525,38 @@ class SuppliedAlignmentRequest(SaveLyricsRequest):
     instrumental_file_name: Optional[str] = Field(default=None,max_length=256)
 
 
+class SmartLyricsRequest(BaseModel):
+    file_name: str = Field(min_length=1,max_length=256)
+    instrumental_file_name: str = Field(min_length=1,max_length=256)
+    artist: str = Field(default='',max_length=128)
+    title: str = Field(min_length=1,max_length=128)
+    language: str = 'auto'
+
+
+@app.post('/api/lyrics/smart')
+def smart_lyrics_endpoint(req: SmartLyricsRequest, background_tasks: BackgroundTasks):
+    from karaoke_alignment_models import resolve_language
+    try:
+        resolve_language(req.language,[{'text':req.title}])
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+    if not req.title.strip() or not any(c.isalnum() for c in req.title):
+        raise HTTPException(422,'Şarkı adını girin.')
+    for name in (req.file_name,req.instrumental_file_name):
+        if Path(name).name!=name or _find_audio_file(name).parent not in (OUTPUT_DIR,UPLOAD_DIR,YTL_DIR):
+            raise HTTPException(422,'Yalnızca stüdyo ses dosyaları kullanılabilir.')
+    if _find_audio_file(req.file_name)==_find_audio_file(req.instrumental_file_name):
+        raise HTTPException(422,'Smart Lyrics Pro için ayrı vokal ve enstrüman kanalları gerekli.')
+    if not _lyrics_inference_lock.acquire(blocking=False):
+        raise HTTPException(409,'Başka bir hizalama çalışıyor.')
+    _lyrics_inference_lock.release()
+    if any(j['status'] in ('queued','processing','cancelling') for j in audio_jobs.list()):
+        raise HTTPException(409,'Devam eden ses işlemi tamamlanınca tekrar deneyin.')
+    task_id=_create_task({'message':'Smart Lyrics Pro · Kaynaklar taranıyor…','model_type':'supplied_alignment'})
+    background_tasks.add_task(run_supplied_alignment,task_id,req,_lyrics_revision(req.file_name))
+    return {'task_id':task_id}
+
+
 @gpu_operation
 @cancellable_task
 def run_supplied_alignment(task_id,req,expected_revision):
@@ -2548,10 +2580,21 @@ def run_supplied_alignment(task_id,req,expected_revision):
         if original is None and instrumental_path is not None:
             from karaoke_source_recovery import verified_original
             original=verified_original(vocal_path,instrumental_path,[UPLOAD_DIR,YTL_DIR],lambda _p,m:progress(0.,m))
+        smart=None
+        language=req.language
+        if isinstance(req,SmartLyricsRequest):
+            from lyric_sources.smart import choose
+            supplied,smart,language=choose(vocal_path,instrumental_path,req.title.strip(),req.artist.strip(),
+                language,get_precision_whisper_model,unload_whisper_models,progress)
+        else:
+            supplied=[s.model_dump() for s in req.segments]
         segments,report=align_supplied(vocal_path,
-            [s.model_dump() for s in req.segments],progress,
-            instrumental_path=instrumental_path,language=req.language,
+            supplied,(lambda p,m:progress(.36+.64*p,m)) if smart else progress,
+            instrumental_path=instrumental_path,language=language,
             original_path=original,recognizer_loader=get_precision_whisper_model)
+        if smart:
+            report['smart']=smart
+            report['smart_input']=supplied
         with _lyrics_data_lock:
             if _lyrics_revision(req.file_name)!=expected_revision:
                 raise ValueError('Bu sırada sözler değişti; yeni düzenlemeler korundu.')

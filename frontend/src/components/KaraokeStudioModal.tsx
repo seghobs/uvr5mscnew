@@ -66,7 +66,8 @@ import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { preferLyricDraft, applyEditedWordTimes, instrumentalTiming, preserveWords, reconcileWords, uppercaseLyric, uppercaseLyrics, videoSegments, timingIssues, renderTimingIssues, timingIssueTarget, wordFillWithNeighbors, serializeProject, importProject, enqueueLyricsSave, rowPlaybackRange, repairTiming, TimedWord } from '@/lib/karaoke-timing';
 import LyricsReferenceModal from './LyricsReferenceModal';
-import LyricsCatalogSearch from './LyricsCatalogSearch';
+import LyricsCatalogSearch,{names as lyricNames} from './LyricsCatalogSearch';
+import type {SmartReport} from '@/lib/api';
 import { WordPlayer, checkWordInterval } from '@/lib/word-player';
 import { AudioPassageEditor } from './AudioPassageEditor';
 import { fitPassageRow } from '@/lib/audio-passages';
@@ -232,6 +233,8 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   // Whisper Language Selector State (Supports 99+ Languages & Auto Detect)
   const [selectedLyricsLang, setSelectedLyricsLang] = useState<string>('auto');
   const [alignmentLanguage, setAlignmentLanguage] = useState('auto');
+  const [smartQuery,setSmartQuery]=useState<{artist:string;title:string}|null>(null);
+  const [smartReport,setSmartReport]=useState<SmartReport|null>(null);
   useEffect(() => {
     if (!isOpen) return;
     const saved = projectStorage.getItem('uvr-alignment-language:' + (vocalStem || instStem));
@@ -648,6 +651,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   useEffect(() => {
     if(!isOpen)return;
     setVideoUrl(null);
+    setSmartQuery(null);setSmartReport(null);
     const sourceFile=vocalStem||instStem;
     if(!sourceFile)return;
     loadedSourceRef.current='';setLastSavedTime(null);setSaveError('');
@@ -1126,8 +1130,16 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
     }
   };
 
-  const alignSuppliedLyrics=async()=>{
-    if(loadingLyrics||bulkBindingStatus||!segmentsRef.current.some(s=>s.text.trim()&&!isInstrumentalRow(s)))return;
+  const alignSuppliedLyrics=async(smart?:{artist:string;title:string})=>{
+    if(loadingLyrics||bulkBindingStatus||(!smart&&!segmentsRef.current.some(s=>s.text.trim()&&!isInstrumentalRow(s))))return;
+    if(smart){
+      if(segmentsRef.current.some(row=>row.locked||row.words?.some(w=>w.timing_source==='manual'&&w.end>w.start))){
+        onNotify('warning','Manuel zamanlar korundu','Kilitli veya elle bağlanmış satırlar var. Bu çalışma için Otomatik senkronla ve bağla seçeneğini kullanın.');
+        return;
+      }
+      if(segmentsRef.current.length&&!window.confirm('Başarılı olursa mevcut sözler ve otomatik zamanlar seçilen sürümle değişecek. Geri Al ile dönebilirsiniz. Devam edilsin mi?'))return;
+      setSmartQuery(null);setSmartReport(null);
+    }
     const requestId=++lyricsRequestRef.current;
     const snapshot=JSON.parse(JSON.stringify(segmentsRef.current)) as LyricSegment[];
     setAlignmentError('');
@@ -1139,12 +1151,20 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
       flushPendingSave();await enqueueLyricsSave(()=>Promise.resolve());
       const result=await api.alignSuppliedLyrics(vocalStem||instStem,snapshot,(message,progress)=>{
         if(requestId===lyricsRequestRef.current){setLyricsProgress(message);setLyricsProgressPercent(progress);}
-      },instStem,alignmentLanguage);
+      },instStem,alignmentLanguage,smart);
       if(requestId!==lyricsRequestRef.current)return;
       if(JSON.stringify(segmentsRef.current)!==JSON.stringify(snapshot))throw Error('Sözler bu sırada değişti; yeni düzenlemelerin korundu.');
-      validateSuppliedResult(snapshot,result.segments);
-      loadSegments(result.segments);triggerAutoSave(result.segments);setBulkBindingProblems([]);setActiveTab('lyrics');
       const report=result.alignment_report;
+      if(smart){
+        if(!report.smart||!report.smart_input?.length||!report.linked_words)throw Error('Güvenilir bir bağlantı kurulamadı. Mevcut sözler korundu.');
+        validateSuppliedResult(report.smart_input,result.segments);
+        commitSegments(result.segments);
+        setSmartReport(report.smart);
+      }else{
+        validateSuppliedResult(snapshot,result.segments);
+        loadSegments(result.segments);triggerAutoSave(result.segments);setSmartReport(null);
+      }
+      setBulkBindingProblems([]);setActiveTab('lyrics');
       const coverage=report.quality?.audit_coverage;
       onNotify(coverage?.complete===false?'warning':'info','Kelime ve hece denetimi',
         `${report.phrase_audited_words||0} kelimede model uzlaşması, ${report.automatic_syllables||0} ölçülmüş hece aralığı. ${coverage?.complete===false?'Bütün kelimeler çapraz doğrulanamadı; tamamlandı bilgisi yüzde 100 doğruluk anlamına gelmez.':'Model uzlaşması insan doğrulaması değildir.'}`);
@@ -2058,7 +2078,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-slate-400">Senkron dili</span>
               <StudioSelect aria-label="Senkron dili" value={alignmentLanguage} onValueChange={selectAlignmentLanguage} disabled={loadingLyrics || !!bulkBindingStatus} className="min-w-52">
-                <option value="auto">Otomatik · TR / KU / AZ / EN</option>
+                <option value="auto">Otomatik · TR / KU / AZ / EN / RU</option>
                 <option value="tr">Türkçe</option>
                 <option value="kmr">Kürtçe (Kurmancî)</option>
                 <option value="az">Azərbaycan dili (Azerbaycanca)</option>
@@ -2067,6 +2087,9 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
               </StudioSelect>
             </div>
             <button disabled={loadingLyrics || !!bulkBindingStatus || !segments.some(s=>s.text.trim()&&!isInstrumentalRow(s))} onClick={()=>void alignSuppliedLyrics()} className="karaoke-action karaoke-action-primary">{loadingLyrics?<Loader2 size={16} className="animate-spin"/>:<Wand2 size={16}/>} {loadingLyrics ? 'İşleniyor…' : 'Otomatik senkronla ve bağla'}</button>
+            <button type="button" disabled={loadingLyrics||!!bulkBindingStatus||isLiveSyncMode} aria-expanded={!!smartQuery}
+              onClick={()=>setSmartQuery(smartQuery?null:{title:title.slice(0,128),artist:artist==='UVR5 AI Studio'?'':artist.slice(0,128)})}
+              className="karaoke-action karaoke-action-selected"><Sparkles size={16}/>Smart Lyrics Pro</button>
             <button disabled={loadingLyrics || !!bulkBindingStatus || !segments.length} onClick={()=>void bindEveryRow()} className="karaoke-action"><Radio size={16}/>{bulkBindingStatus || 'Tüm satırların ses parçalarını bağla'}</button>
             {activeTab==='lyrics'&&<button disabled={loadingLyrics||!!bulkBindingStatus||!segments.length} onClick={()=>showListeningReview?setShowListeningReview(false):openListeningReview()} className={cn('karaoke-action',showListeningReview&&'karaoke-action-selected')}>Dinleme kontrolü</button>}
             {activeTab==='verify'&&<button disabled={loadingLyrics} onClick={()=>setShowReferenceModal(true)} className="karaoke-action"><Database size={16}/>Sözleri bul ve karşılaştır</button>}
@@ -2074,6 +2097,20 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
             <button disabled={cancellingAllTasks} onClick={()=>void cancelAllTasks()} className="karaoke-action karaoke-action-danger sm:ml-auto">{cancellingAllTasks?<Loader2 size={15} className="animate-spin"/>:<X size={15}/>} {cancellingAllTasks?'Sonlandırılıyor…':'Tüm görevleri sonlandır'}</button>
           </div>
         </div>}
+        {activeTab!=='video'&&smartQuery&&!loadingLyrics&&<div className="shrink-0 border-b border-violet-300/15 bg-violet-400/5 px-6 py-3 text-xs text-zinc-300">
+          <div className="flex flex-wrap items-end gap-3">
+            {(['artist','title'] as const).map(field=><label key={field} className="flex-1 basis-44">{field==='artist'?'Sanatçı':'Şarkı adı'}
+              <input value={smartQuery[field]} maxLength={128} className="mt-1 block w-full rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-sm text-white" onChange={e=>setSmartQuery({...smartQuery,[field]:e.target.value})}/>
+            </label>)}
+            <button type="button" disabled={!smartQuery.title.trim()||!vocalStem||vocalStem===instStem||!!bulkBindingStatus||isLiveSyncMode} className="karaoke-action karaoke-action-primary" onClick={()=>void alignSuppliedLyrics(smartQuery)}>Bul, doğrula ve bağla</button>
+          </div>
+          <p className="mt-2">{!vocalStem||vocalStem===instStem?'Ayrı vokal ve enstrüman kanalları gerekli.':'Sanatçı ve şarkı adı 23 kaynakta aranır. Ses bilgisayarda kalır. Yalnızca seçilen sürüm hizalanır.'}</p>
+        </div>}
+        {activeTab!=='video'&&smartReport&&!loadingLyrics&&<details className="max-h-44 shrink-0 overflow-auto border-b border-violet-300/15 bg-violet-400/5 px-6 py-3 text-xs text-zinc-300">
+          <summary className="cursor-pointer font-semibold text-violet-200">Smart Lyrics Pro · {lyricNames[smartReport.selected]} · {smartReport.ranking.length}/{smartReport.scanned} kaynak karşılaştırıldı · {smartReport.added.length} satır tamamlandı {smartReport.terminal_cut>0&&`· Son nakaratta ${smartReport.terminal_cut} satır ses bitiminden dolayı atlandı`} · Puanları göster</summary>
+          <p className="my-2">Puan, {smartReport.heard} tanınan kelimeyle sıralı metin uyumunu ölçer. Doğruluk yüzdesi değildir. {smartReport.errors.length} kaynak aramaya yanıt veremedi.</p>
+          {smartReport.ranking.map(row=><p key={row.source} className="border-t border-white/10 py-1">{lyricNames[row.source]} · {row.score}/100 · {row.matched}/{row.words} kelime eşleşti · {row.weak}/{row.lines} satırda düşük uyum · {row.missing} vokal kelimesi eşleşmedi</p>)}
+        </details>}
         {alignmentError&&<div role="alert" className="shrink-0 border-b border-rose-400/20 bg-rose-400/10 px-6 py-3 text-sm text-rose-200">Senkron tamamlanamadı: {alignmentError}</div>}
         {archivedRepeatCount > 0 && <div role="status" className="shrink-0 border-b border-sky-300/15 bg-sky-400/5 px-6 py-2 text-xs text-sky-200 flex items-center justify-between gap-3">
           <span>{archivedRepeatCount} fazladan tekrar satırı ayrıldı. Bu satırların arasında ayrı bir ses aralığı bulunamadı; eşleşen nakarat korundu.</span>

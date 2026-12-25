@@ -6,7 +6,7 @@ import { Search, Loader2, Music2 } from 'lucide-react';
 type Song = { source:string; id:string; title:string; artist:string; language?:string; instrumental?:boolean; lyrics_access?:string };
 type Group = { source:string; status:string; error?:string; results:Song[]; pagination?:{has_next:boolean|null} };
 type Results = { sources:Record<string,Group> };
-const names:Record<string,string>={
+export const names:Record<string,string>={
   lyricstranslate:'LyricsTranslate',lrclib:'LRCLIB',genius:'Genius',lyricfind:'LyricFind',musixmatch:'Musixmatch',
   sarkisozum:'Şarkı Sözüm',sarkisozleri:'Şarkı Sözleri Web',lyricstr:'Lyrics.com.tr',turkuseli:'Türkü Seli',
   kurtcesarkisozu:'Kürtçe Şarkı Sözü',turkudostlari:'Türkü Dostları',nazlim:'Nazlım',

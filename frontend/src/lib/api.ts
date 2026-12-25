@@ -1,6 +1,11 @@
 import { AvailableModels, ModelStatus, SeparationParams, TaskStatus, SearchResult, EnsembleSlot, LyricSegment, LyricsResponse, RestoreAudioParams, RestoreAudioResponse } from './types';
 import {backendFetch as safeFetch,pollBackendTask} from './backend-fetch';
 
+export type SmartReport={
+  scanned:number;selected:string;language:string;heard:number;errors:string[];terminal_cut:number;
+  added:{line:number;source:string}[];
+  ranking:{source:string;score:number;matched:number;words:number;lines:number;weak:number;missing:number}[];
+};
 export const api = {
   async cancelAllTasks():Promise<{status:string;deleted_tasks:number;message:string}>{
     const res=await safeFetch('/api/tasks/cancel-all',{method:'POST'});
@@ -321,12 +326,12 @@ export const api = {
     throw new Error('Hizalama bekleme süresi doldu; görev sunucuda devam ediyor olabilir.');
   },
 
-  async alignSuppliedLyrics(fileName:string,segments:LyricSegment[],onProgress:(message:string,progress:number)=>void,instrumentalFileName?:string,language='auto') {
-    const res=await safeFetch('/api/lyrics/align-supplied',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({file_name:fileName,segments,language,instrumental_file_name:instrumentalFileName})});
+  async alignSuppliedLyrics(fileName:string,segments:LyricSegment[],onProgress:(message:string,progress:number)=>void,instrumentalFileName?:string,language='auto',smart?:{title:string;artist:string}) {
+    const res=await safeFetch(smart?'/api/lyrics/smart':'/api/lyrics/align-supplied',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({file_name:fileName,...(smart||{segments}),language,instrumental_file_name:instrumentalFileName})});
     if(!res.ok){const error=await res.json().catch(()=>({}));throw Error(error.detail||'Senkron başlatılamadı.');}
     const {task_id}=await res.json();
-    return pollBackendTask<{segments:LyricSegment[];alignment_report:{linked_words:number;target_words:number;review_rows:number[];preserved_rows:number;solo_count?:number;repeated_rows_added?:number;terminal_repeats_added?:number;automatic_syllables?:number;phrase_audited_words?:number;refinement_warnings?:{stage:string;reason:string}[];quality?:{status:string;estimated_words:{row:number;word:number}[];audit_coverage?:{eligible_words:number;audited_words:number;complete:boolean}};repeat_review_candidates?:{text:string;start:number;end:number;reason:string}[]}}>(task_id,onProgress);
+    return pollBackendTask<{segments:LyricSegment[];alignment_report:{smart?:SmartReport;smart_input?:LyricSegment[];linked_words:number;target_words:number;review_rows:number[];preserved_rows:number;solo_count?:number;repeated_rows_added?:number;terminal_repeats_added?:number;automatic_syllables?:number;phrase_audited_words?:number;refinement_warnings?:{stage:string;reason:string}[];quality?:{status:string;estimated_words:{row:number;word:number}[];audit_coverage?:{eligible_words:number;audited_words:number;complete:boolean}};repeat_review_candidates?:{text:string;start:number;end:number;reason:string}[]}}>(task_id,onProgress);
   },
 
   async saveLyrics(

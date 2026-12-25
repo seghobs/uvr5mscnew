@@ -1,5 +1,21 @@
 # Şarkı sözü kaynakları
 
+## Smart Lyrics Pro
+
+Stüdyoda sanatçı ve başlığı kontrol edip **Bul, doğrula ve bağla** seçeneğini kullanın. Bu işlem
+yalnızca ayrı vokal ve enstrüman dosyalarıyla çalışır. Dış kaynaklara arama metni gider.
+Vokal yerelde işlenir. Mevcut elle bağlanmış veya kilitli satırlar topluca değiştirilmez.
+
+Her kaynaktan uygun bir sürüm seçilir. Sıralama için tek bir Whisper çözümlemesi paylaşılır.
+Eşleşme puanı, sırasını koruyan ortak kelime sayısının F2 ölçüsüdür.
+100 üzerinden puan = 500 × eşleşen / (kaynak kelimeleri + 4 × vokalde tanınan kelimeler).
+Bu değer zamanlama doğruluğunu ölçmez. Tekrarlar korunur. İki satır arasındaki boşluk
+başka bir kaynaktaki tam satırlarla ve yüksek güvenli vokal kelimeleriyle örtüşüyorsa doldurulur.
+Yalnızca kazanan sürüm, mevcut CTC, tekrar, ara müzik ve dinleme denetimlerinden geçer.
+Bu son denetimlerde belirsiz bölümler için ek model çalıştırılabilir.
+
+## Kaynaklar
+
 Katalogda 23 kaynak tanımlı. Yeni 18 kaynak için `catalog_web.py` arama ve metin ayrıştırma kurallarını içerir.
 
 - Türkçe ve bölgesel arşivler: Şarkı Sözüm, Şarkı Sözleri Web, Lyrics.com.tr, Türkü Seli, Kürtçe Şarkı Sözü, Türkü Dostları ve Nazlım.

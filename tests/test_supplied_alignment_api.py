@@ -42,7 +42,7 @@ class SuppliedApiTests(unittest.TestCase):
 
     def setUp(self):
         names={'SyllableModel','WordModel','LyricSegmentModel','SaveLyricsRequest','SuppliedAlignmentRequest',
-               'supplied_alignment_endpoint','run_supplied_alignment'}
+               'SmartLyricsRequest','supplied_alignment_endpoint','run_supplied_alignment'}
         nodes=[n for n in ast.parse(Path('api_modern.py').read_text(encoding='utf8')).body if getattr(n,'name',None) in names]
         for node in nodes:node.decorator_list=[]
         self.tasks={};self.created=[]

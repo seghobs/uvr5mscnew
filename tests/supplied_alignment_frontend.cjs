@@ -7,6 +7,7 @@ const context={exports:{},require:()=>({}),console,setTimeout:callback=>queueMic
   fetch:async(path,options)=>{
     calls.push({path,options});
     if(path==='/api/lyrics/align-supplied')return {ok:true,status:200,json:async()=>({task_id:'explicit-click'})};
+    if(path==='/api/lyrics/smart')return {ok:true,status:200,json:async()=>({task_id:'explicit-click'})};
     if(path==='/status/explicit-click')return {ok:true,status:200,json:async()=>++polls===1?
       {status:'processing',message:'Senkron',progress:.5}:{status:'completed',result}};
     throw Error('Unexpected transcription/save request: '+path);
@@ -74,5 +75,8 @@ assert.throws(()=>validateRepair({...repaired,locked:true}),'locked rows must be
   assert.equal(JSON.parse(calls[3].options.body).language,'kmr');
   await context.exports.api.alignSuppliedLyrics('vocal.wav',segments,()=>{},'instrumental.wav','tr');
   assert.equal(JSON.parse(calls[5].options.body).language,'tr');
+  await context.exports.api.alignSuppliedLyrics('vocal.wav',segments,()=>{},'instrumental.wav','ru',{artist:'Artist',title:'Song'});
+  assert.equal(calls[7].path,'/api/lyrics/smart');
+  assert.deepEqual(JSON.parse(calls[7].options.body),{file_name:'vocal.wav',instrumental_file_name:'instrumental.wav',artist:'Artist',title:'Song',language:'ru'});
   console.log('PASS explicit-only supplied lyric submission, no transcription, one whole-song request, progress and result');
 })().catch(error=>{console.error(error);process.exitCode=1});
