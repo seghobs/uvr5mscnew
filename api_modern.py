@@ -127,6 +127,8 @@ os.makedirs("assets", exist_ok=True)
 os.makedirs(core.out_dir, exist_ok=True)
 UPLOAD_DIR = Path("uploads").resolve()
 OUTPUT_DIR = Path(core.out_dir).resolve()
+import youtube_studio
+app.include_router(youtube_studio.router(OUTPUT_DIR))
 YTL_DIR = Path("ytdl").resolve()
 FAVORITES_DB_PATH = Path("assets/favorites.db").resolve()
 os.makedirs(YTL_DIR, exist_ok=True)

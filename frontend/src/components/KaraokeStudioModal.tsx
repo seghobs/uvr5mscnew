@@ -1,4 +1,5 @@
 'use client';
+import YoutubePublish from './YoutubePublish';
 
 import {stopStudioPlayback, useStudioPlaybackStop} from '@/lib/studio-playback';
 import { EditHistory, protectLockedRows, segmentSignature } from '@/lib/edit-history';
@@ -201,6 +202,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoPlaybackFailed,setVideoPlaybackFailed]=useState(false);
   const [videoFilename, setVideoFilename] = useState('karaoke_video_1080p.mp4');
+  const [renderHeading,setRenderHeading]=useState({artist:'',song:''});
 
   // SQLite Persistence State
   const [isSavingDb, setIsSavingDb] = useState(false);
@@ -1886,6 +1888,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
       if (res.download_url) {
         setVideoPlaybackFailed(false);
         setVideoUrl(res.download_url);
+        setRenderHeading({artist,song:title});
         setVideoFilename(res.video_file || 'karaoke_video_1080p.mp4');
         setActiveTab('video');
         onNotify('success', '🎬 1080p Karaoke Videosu Hazır!', 'Videonuz başarıyla oluşturuldu.');
@@ -3313,6 +3316,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
                 <div className="rounded-2xl overflow-hidden border border-white/10 bg-black aspect-video max-h-64 flex items-center justify-center">
                   {videoPlaybackFailed ? <p className="p-4 text-sm text-zinc-200">Tarayıcı MP4’ü oynatamadı. Dosyayı indirip video oynatıcıda açabilirsiniz.</p> : <video src={videoUrl} poster={coverImage||undefined} onError={()=>setVideoPlaybackFailed(true)} controls className="w-full h-full object-contain" />}
                 </div>
+                <YoutubePublish key={videoFilename} file={videoFilename} {...renderHeading}/>
               </div>
             )}
           </div>

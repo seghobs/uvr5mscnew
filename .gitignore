@@ -66,3 +66,4 @@ tests/.artifacts/
 /.local-settings.json
 /.local-settings.json.tmp
 /frontend/.next-restart-*/
+client_secret*.json
