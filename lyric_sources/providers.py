@@ -9,8 +9,14 @@ from bs4 import BeautifulSoup
 from fastapi import APIRouter, HTTPException, Query, Request
 from typing import Literal
 
-Provider = Literal["lyricstranslate", "lrclib", "lyricfind", "musixmatch", "genius"]
-NAMES = ("lyricstranslate", "lrclib", "lyricfind", "musixmatch", "genius")
+from . import catalog_web
+from typing import get_args
+
+Provider = Literal["lyricstranslate", "lrclib", "lyricfind", "musixmatch", "genius",
+    "sarkisozum", "sarkisozleri", "lyricstr", "turkuseli", "kurtcesarkisozu",
+    "turkudostlari", "nazlim", "songlyrics", "lyricsmode", "tekstowo",
+    "lyricsmania", "paroles", "lyricsaz", "lyricsovh", "naizust", "karaokelyrics", "lyricskid", "songmeanings"]
+NAMES = get_args(Provider)
 router = APIRouter()
 
 
@@ -103,6 +109,8 @@ def item(source, identifier, title, artist, source_url, **extra):
 
 async def search_one(request, source, q, artist, page, limit, territory):
     client = request.app.state.client
+    if source in catalog_web.NAMES:
+        return await catalog_web.search(client,source,q,artist,page,limit)
     if source == 'musixmatch':
         from .musixmatch_web import song_url,fetch_page
         if not artist or not q:
@@ -176,7 +184,8 @@ async def search_one(request, source, q, artist, page, limit, territory):
 
 async def guarded_search(request, source, q, artist, page, limit, territory):
     try:
-        results, pagination = await asyncio.wait_for(search_one(request, source, q, artist, page, limit, territory), timeout=22)
+        results, pagination = await asyncio.wait_for(search_one(request, source, q, artist, page, limit, territory),
+            timeout=10 if source in catalog_web.NAMES else 22)
         return {"source": source, "status": "ok", "count": len(results), "results": results, "pagination": pagination}
     except asyncio.TimeoutError:
         error = ProviderError("timeout", "Kaynak zamanında yanıt vermedi.")
@@ -184,7 +193,7 @@ async def guarded_search(request, source, q, artist, page, limit, territory):
         error = exc
     except HTTPException as exc:
         error = ProviderError("upstream_error", str(exc.detail))
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, httpx.InvalidURL):
         error = ProviderError("invalid_response", "Kaynak yanıt yapısı değişmiş.")
     return {"source": source, "status": error.status, "error": error.message, "count": 0, "results": []}
 
@@ -231,6 +240,8 @@ async def search_all(request: Request, q: str = Query(default="", max_length=128
 @router.get("/providers")
 async def provider_status():
     return {"sources": [
+        *[dict(source=name,search='available',lyrics='available',api_key_required=False)
+          for name in catalog_web.NAMES],
         {"source": "lyricstranslate", "search": "available", "lyrics": "available"},
         {"source": "lrclib", "search": "available", "lyrics": "available"},
         {"source": "genius", "search": "available", "lyrics": "available", "api_key_required": False,
@@ -244,6 +255,8 @@ async def provider_status():
 
 async def read_lyrics(request, source, identifier, territory):
     client = request.app.state.client
+    if source in catalog_web.NAMES:
+        return await catalog_web.read(client,source,identifier)
     if source == 'musixmatch':
         from .musixmatch_web import fetch_page
         return await fetch_page(client,identifier)

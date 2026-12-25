@@ -1,5 +1,14 @@
 # Şarkı sözü kaynakları
 
+Katalogda 23 kaynak tanımlı. Yeni 18 kaynak için `catalog_web.py` arama ve metin ayrıştırma kurallarını içerir.
+
+- Türkçe ve bölgesel arşivler: Şarkı Sözüm, Şarkı Sözleri Web, Lyrics.com.tr, Türkü Seli, Kürtçe Şarkı Sözü, Türkü Dostları ve Nazlım.
+- Diğer arşivler: Наизусть, Karaoke-Lyrics.net, LyricsKid, SongMeanings, SongLyrics, LyricsMode, Tekstowo, Lyrics Mania, Paroles.net, Lyrics.az ve Lyrics.ovh.
+
+Yeni kaynaklar ilk sonuç sayfasında aranır. Arama terimi harici sitelere gönderilir. Arayüzde kaynak seçimi dönen sonuçları filtreler. Bir kaynağın sonuç vermesi, her şarkının metninin erişilebilir olduğu anlamına gelmez. Yazım farkları ve sanatçı adları sonuçları etkileyebilir. Lyrics.ovh öneri ve metin servislerinin kapsamı farklıdır.
+
+Yeni kaynaklarda arama başına 10 saniyelik üst sınır, 3 MB yanıt sınırı ve sabit HTTPS alan adı/yol kontrolü uygulanır. Yönlendirmeler izlenmez. Canlı denemelerde İstanbul, Dayê, Калинка ve Amazing Grace gibi sorgular kullanıldı. Çevrimdışı kontroller için `env/python.exe -m unittest tests.test_catalog_web tests.test_lyrics_catalog tests.test_musixmatch_web`.
+
 Bu paket, kullanıcının `Desktop/lyric` projesindeki `providers.py` ve LyricsTranslate ayrıştırıcısından uyarlanmıştır. Asıl proje değiştirilmez; uygulama bu klasörün başka bir bilgisayarda bulunmasına ihtiyaç duymaz.
 
 UVR'nin mevcut sunucusu `/api/lyrics/catalog/search` ve `/api/lyrics/catalog/lyrics` adreslerini sunar. Ayrı sunucu, port veya başlatma betiği yoktur. Arama ve söz getirme kayıtları değiştirmez; kullanıcı seçtiği metni inceleyip mevcut senkronlama akışını başlatır.

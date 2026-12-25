@@ -76,7 +76,7 @@ class CatalogTests(unittest.TestCase):
         result=self.call('search',handler,{'q':'Nesrine','artist':'Berdan Mardini'})
         self.assertEqual(result.status_code,200)
         data=result.json();self.assertTrue(data['partial'])
-        self.assertEqual(len(data['sources']),5)
+        self.assertEqual(set(data['sources']),set(providers.NAMES))
         self.assertEqual(data['sources']['lrclib']['results'][0]['title'],'Nesrine')
         self.assertEqual(data['sources']['musixmatch']['status'],'access_denied')
 
