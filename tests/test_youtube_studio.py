@@ -31,6 +31,13 @@ class UploadTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
+        store = patch.object(yt,'STORE',root)
+        store.start()
+        self.addCleanup(store.stop)
+        self.addCleanup(yt.pending_uploads.clear)
+        videos = patch.object(yt,'channel_videos',return_value=[])
+        self.videos = videos.start()
+        self.addCleanup(videos.stop)
         self.video = root/'test.mp4'
         self.video.write_bytes(b'test')
         app = FastAPI()
@@ -68,4 +75,23 @@ class UploadTests(unittest.TestCase):
         data.update(prepare('test.mp4').json())
         self.video.write_bytes(b'changed')
         self.assertEqual(upload(**data),409)
+        publish.assert_called_once()
+
+    @patch('youtube_studio.publish',return_value={'id':'first'})
+    @patch('youtube_studio.draft',return_value={'title':'New','description':'B','tags':['C']})
+    def test_duplicate_confirmation(self,draft,publish):
+        def post(action,**data):
+            return self.client.post('/api/youtube/'+action,headers=self.headers,json=data).json()
+        self.videos.return_value = [dict(id='old',title="Gokhan Turkmen - Sen Istanbul'sun (Karaoke)")]
+        info = dict(file='test.mp4',artist='Gökhan Türkmen',song='Sen İstanbul’sun')
+        data = dict(post('draft',**info),kids=False,privacy='public',approved=True)
+        warning = post('upload',**data)
+        self.assertEqual(warning['duplicates'][0]['files'],[])
+        publish.assert_not_called()
+        self.assertEqual(post('upload',**data,repeat=warning['repeat'])['id'],'first')
+        self.video.rename(self.video.with_name('copy.mp4'))
+        self.videos.return_value = [dict(id='first',title='Different title')]
+        data.update(post('draft',file='copy.mp4',artist='Other',song='Song'))
+        warning = post('upload',**data,repeat=warning['repeat'])
+        self.assertEqual(warning['duplicates'][0]['files'],['copy.mp4'])
         publish.assert_called_once()

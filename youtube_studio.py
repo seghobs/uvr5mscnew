@@ -1,6 +1,8 @@
 """Local, single-channel YouTube exports."""
 import json, os, secrets, threading, time
 import re
+import hashlib
+from functools import lru_cache
 import unicodedata
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -125,6 +127,7 @@ class Video(BaseModel):
 
 
 class Approval(BaseModel):
+    repeat: str = ''
     ticket: str
     approved: bool
     title: str
@@ -134,10 +137,111 @@ class Approval(BaseModel):
     kids: bool
 
 
-def publish(path,data):
+def channel_service():
     from google.oauth2.credentials import Credentials
+    return verified(Credentials.from_authorized_user_info(load('channel.bin'),SCOPES))
+
+
+channel_lock = threading.Lock()
+channel_cache = (0, [])
+pending_uploads = {}
+
+
+def channel_videos(refresh=False):
+    global channel_cache
+    with channel_lock:
+        if not refresh and time.monotonic() < channel_cache[0]:
+            return channel_cache[1]
+        api = channel_service()
+        channel = api.channels().list(part='contentDetails',mine=True).execute()['items'][0]
+        playlist = channel['contentDetails']['relatedPlaylists']['uploads']
+        rows = []
+        token = None
+        while True:
+            page = api.playlistItems().list(part='snippet,status,contentDetails',
+                playlistId=playlist,maxResults=50,pageToken=token,
+                fields='nextPageToken,items(snippet(title,publishedAt),status(privacyStatus),contentDetails(videoId))').execute()
+            for item in page.get('items',[]):
+                snippet = item['snippet']
+                rows.append(dict(id=item['contentDetails']['videoId'],title=snippet['title'],
+                    date=snippet['publishedAt'],privacy=item.get('status',{}).get('privacyStatus','')))
+            token = page.get('nextPageToken')
+            if not token:
+                break
+        # The uploads playlist can lag behind a successful insert.
+        listed = {row['id'] for row in rows}
+        for key,(until,row) in list(pending_uploads.items()):
+            if key in listed or time.monotonic() >= until:
+                del pending_uploads[key]
+            else:
+                rows.insert(0,row)
+        channel_cache = (time.monotonic()+180,rows)
+        return rows
+
+
+@lru_cache(maxsize=64)
+def fingerprint(path,size,stamp):
+    digest = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize(text):
+    return search_phrase(text).translate(str.maketrans('çğıöşü','cgiosu'))
+
+
+def matches(rows,artist,song,files,title=''):
+    result = []
+    for row in rows:
+        name = normalize(row['title'])
+        same = files.get(row['id'],[])
+        similar = (normalize(song) and all(' '+normalize(part)+' ' in ' '+name+' '
+                   for part in (artist,song) if normalize(part)))
+        if same or similar or (title and name==normalize(title)):
+            result.append(dict(**row,files=same))
+    return result
+
+
+def ledger():
+    path = STORE/'uploads.json'
+    return json.loads(path.read_text('utf8')) if path.exists() else {}
+
+
+def file_links(paths,records):
+    links = {}
+    if records:
+        for path in paths:
+            stat = path.stat()
+            digest = fingerprint(path,stat.st_size,stat.st_mtime_ns)
+            for video_id in records.get(digest,[]):
+                links.setdefault(video_id,[]).append(path.name)
+    return links
+
+
+class HistoryQuery(BaseModel):
+    project: str
+    artist: str
+    song: str
+    refresh: bool = False
+
+
+def project_uploads(root,query):
+    from render_history import history
+    rows = channel_videos(query.refresh)
+    local_rows = history(root,query.project,query.artist,query.song)
+    links = file_links([root/r['file'] for r in local_rows],ledger())
+    found = {}
+    for artist,song in [(query.artist,query.song)]+[(r['artist'],r['title']) for r in local_rows]:
+        for row in matches(rows,artist,song,links):
+            found[row['id']] = row
+    return list(found.values())
+
+
+def publish(path,data):
     from googleapiclient.http import MediaFileUpload
-    service = verified(Credentials.from_authorized_user_info(load('channel.bin'),SCOPES))
+    service = channel_service()
     body = dict(snippet=dict(title=data.title.strip(),description=data.description,
         tags=data.tags,categoryId='10'),status=dict(privacyStatus=data.privacy,selfDeclaredMadeForKids=data.kids))
     media = MediaFileUpload(str(path),mimetype='video/mp4',chunksize=8*1024**2,resumable=True)
@@ -172,6 +276,12 @@ def run(fn,*args):
 def router(root):
     api = APIRouter(prefix='/api/youtube',dependencies=[Depends(local)])
 
+    @api.post('/history')
+    def uploaded(query: HistoryQuery):
+        if not (STORE/'channel.bin').exists():
+            raise HTTPException(401,'Kanal bağlı değil.')
+        return run(project_uploads,root,query)
+
     @api.post('/status')
     def status():
         return dict(connected=(STORE/'channel.bin').exists(),configured=(STORE/'desktop.bin').exists())
@@ -201,7 +311,7 @@ def router(root):
             for key in list(tickets):
                 if tickets[key][0]<now:
                     tickets.pop(key)
-            tickets[token] = (now+3600,path,stat.st_size,stat.st_mtime_ns)
+            tickets[token] = (now+3600,path,stat.st_size,stat.st_mtime_ns,video.artist,video.song,'')
         return dict(**result,ticket=token)
 
     @api.post('/upload')
@@ -212,14 +322,38 @@ def router(root):
             or any(not t.strip() or ',' in t for t in data.tags)):
             raise HTTPException(400,'Onayı, başlığı, açıklamayı ve etiketleri kontrol edin.')
         with lock:
-            entry = tickets.pop(data.ticket,None)
+            entry = tickets.get(data.ticket)
             if not entry or entry[0]<time.monotonic():
                 raise HTTPException(409,'Onay süresi doldu veya kullanıldı. Taslağı yenileyin.')
-            _,path,size,stamp = entry
+            expires,path,size,stamp,artist,song,challenge = entry
             if (not path.is_file() or path.resolve().parent!=root or path.is_symlink()
                 or (path.stat().st_size,path.stat().st_mtime_ns)!=(size,stamp)):
                 raise HTTPException(409,'Video değişti. Renderı tekrar kontrol edin.')
-            return run(publish,path,data)
+            records = ledger()
+            digest = fingerprint(path,size,stamp)
+            if not challenge or data.repeat!=challenge:
+                rows = run(channel_videos,True)
+                duplicates = matches(rows,artist,song,file_links([path],records),data.title)
+                if duplicates:
+                    nonce = secrets.token_urlsafe(24)
+                    tickets[data.ticket] = (min(expires,time.monotonic()+300),path,size,stamp,artist,song,nonce)
+                    return dict(duplicates=duplicates,repeat=nonce)
+            tickets.pop(data.ticket)
+            result = run(publish,path,data)
+            global channel_cache
+            with channel_lock:
+                pending_uploads[result['id']] = (time.monotonic()+300,dict(
+                    id=result['id'],title=data.title,privacy=result.get('privacy',data.privacy),
+                    date=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())))
+                channel_cache = (0,[])
+            records.setdefault(digest,[]).append(result['id'])
+            try:
+                tmp = STORE/'uploads.tmp'
+                tmp.write_text(json.dumps(records),encoding='utf8')
+                tmp.replace(STORE/'uploads.json')
+            except OSError:
+                result['historyWarning'] = True
+            return result
 
     return api
 

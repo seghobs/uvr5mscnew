@@ -1,5 +1,5 @@
 'use client';
-import YoutubePublish from './YoutubePublish';
+import YoutubePublish,{YoutubeHistory} from './YoutubePublish';
 import {backendFetch} from '@/lib/backend-fetch';
 
 type SavedRender = {file:string;artist:string;title:string;size:number;modified:number;matched:boolean;
@@ -3154,6 +3154,7 @@ export const KaraokeStudioModal: React.FC<KaraokeStudioModalProps> = ({
         {activeTab === 'video' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 min-h-0 custom-scrollbar">
             <div ref={historyPanel} data-query={historyQuery} className="empty:hidden">
+              <YoutubeHistory project={instStem} artist={artist} song={title}/>
               {historyError&&<p role="alert" className="text-sm text-amber-200">Önceki videolar kontrol edilemedi.</p>}
               {exportsList.length>0&&<section className="rounded-2xl border border-violet-300/20 bg-violet-400/5 p-4">
                 <h3 className="text-sm font-bold text-violet-100">Kayıtlı videolar · {exportsList.length}</h3>

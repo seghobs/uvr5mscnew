@@ -1,5 +1,5 @@
 'use client';
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 
 async function post(action:string,body:unknown={}){
   const res=await fetch('http://127.0.0.1:8000/api/youtube/'+action,{
@@ -15,6 +15,49 @@ const field='mt-1 w-full rounded-xl border border-white/15 bg-zinc-950/70 p-3 te
 const button='rounded-xl bg-violet-400/15 px-4 py-2 font-semibold text-violet-200 hover:bg-violet-400/25 disabled:opacity-50';
 const visibility:Record<string,string>={private:'Gizli',unlisted:'Liste dışı',public:'Herkese açık'};
 
+type ChannelVideo={id:string;title:string;privacy:string;date:string;files:string[]};
+
+export function YoutubeHistory({project,artist,song}:{project:string;artist:string;song:string}){
+  const [rows,setRows]=useState<ChannelVideo[]>([]);
+  const [state,setState]=useState('');
+  const [revision,refresh]=useState(0);
+  useEffect(()=>{
+    const update=()=>refresh(n=>n+1);
+    window.addEventListener('uvr-youtube-uploaded',update);
+    return ()=>window.removeEventListener('uvr-youtube-uploaded',update);
+  },[]);
+  useEffect(()=>{
+    let current=true;
+    setRows([]);
+    setState('Kanal kontrol ediliyor…');
+    const timer=setTimeout(async()=>{
+      try{
+        const data=await post('history',{project,artist,song,refresh:revision>0});
+        if(current){setRows(data);setState(data.length?'':'Bu çalışma için eşleşme bulunamadı.')}
+      }catch{
+        if(current)setState('Kanal geçmişi alınamadı. YouTube bağlantısını kontrol edin.');
+      }
+    },450);
+    return ()=>{current=false;clearTimeout(timer)};
+  },[project,artist,song,revision]);
+  return <section className="mb-3 rounded-2xl border border-white/10 bg-white/[.03] px-4 py-3 text-xs">
+    <div className="flex flex-wrap items-center gap-3">
+      <strong className="text-sm text-zinc-100">YouTube · @orjinalkaraoke</strong>
+      <span role="status" className="text-zinc-300">{state||rows.length+' kanal eşleşmesi'}</span>
+      <button type="button" className="ml-auto text-violet-200 hover:underline" onClick={()=>refresh(n=>n+1)}>Yenile</button>
+    </div>
+    <div className="max-h-44 divide-y divide-white/10 overflow-y-auto custom-scrollbar">
+      {rows.map(row=><div key={row.id} className="mt-2 flex flex-wrap items-center gap-3 pt-2">
+        <div className="min-w-0 flex-1 basis-60">
+          <p className="break-words font-semibold text-white">{row.title}</p>
+          <p className="mt-1 text-zinc-300">{new Date(row.date).toLocaleDateString('tr-TR')} · {visibility[row.privacy]||'Görünürlük bilinmiyor'} · <span className={row.files.length?'text-emerald-300':'text-amber-200'}>{row.files.length?'Aynı dosya yüklendi · '+row.files.join(', '):'Başlık eşleşmesi'}</span></p>
+        </div>
+        <a className={button} href={'https://youtu.be/'+row.id} target="_blank" rel="noreferrer">YouTube’da aç ↗</a>
+      </div>)}
+    </div>
+  </section>;
+}
+
 export default function YoutubePublish(video:{file:string;artist:string;song:string}){
   const [open,show]=useState(false);
   const [connected,connect]=useState(false);
@@ -24,8 +67,8 @@ export default function YoutubePublish(video:{file:string;artist:string;song:str
   const [title,setTitle]=useState('');
   const [description,setDescription]=useState('');
   const [raw,setRaw]=useState('');
-  const [privacy,setPrivacy]=useState('private');
-  const [kids,setKids]=useState('');
+  const [privacy,setPrivacy]=useState('public');
+  const [kids,setKids]=useState('no');
   const [result,finish]=useState<{id:string;privacy:string}>();
   const tags=raw.split(',').map(t=>t.trim()).filter(Boolean);
   const size=tags.join(',').length+2*tags.filter(t=>t.includes(' ')).length;
@@ -46,10 +89,23 @@ export default function YoutubePublish(video:{file:string;artist:string;song:str
     });
   }
   function upload(){
-    if(!window.confirm(video.file+'\n'+title+'\n@orjinalkaraoke · '+visibility[privacy]+'\nBu ayarlarla YouTube’a yüklemeyi onaylıyor musun?'))return;
-    setTicket('');
-    void run('YouTube’a yükleniyor. Bu pencereyi açık tutun…',async()=>{
-      finish(await post('upload',{ticket,title,description,tags,privacy,kids:kids==='yes',approved:true}));
+    if(!window.confirm(video.file+'\n'+title+'\n@orjinalkaraoke · '+visibility[privacy]+' · Çocuklara özel: '+(kids==='yes'?'Evet':'Hayır')+'\nBu ayarlarla YouTube’a yüklemeyi onaylıyor musun?'))return;
+    void run('Kanal kontrol ediliyor ve video yüklemeye hazırlanıyor…',async()=>{
+      const body={ticket,title,description,tags,privacy,kids:kids==='yes',approved:true};
+      let data=await post('upload',body);
+      if(data.duplicates){
+        const duplicates:ChannelVideo[]=data.duplicates;
+        const reason=duplicates.some(row=>row.files.length)?'Bu dosyayı daha önce yüklediniz.':'Kanalda aynı şarkıya ait olabilecek video var.';
+        const list=duplicates.slice(0,4).map(row=>row.title+' · '+new Date(row.date).toLocaleDateString('tr-TR')).join('\n');
+        if(!window.confirm(reason+'\n\n'+list+'\n\nYine de @orjinalkaraoke kanalına ikinci bir kopya yüklensin mi?'))return;
+        wait('YouTube’a yükleniyor…');
+        data=await post('upload',{...body,repeat:data.repeat});
+      }
+      if(!data.id)throw Error('Yükleme doğrulanamadı. Kanal geçmişini yenileyin.');
+      setTicket('');
+      finish(data);
+      if(data.historyWarning)warn('Video yüklendi ancak yerel dosya eşleşmesi kaydedilemedi.');
+      window.dispatchEvent(new Event('uvr-youtube-uploaded'));
     });
   }
   if(!open)return <button type="button" className={button} onClick={prepare}>YouTube için AI taslağı hazırla · @orjinalkaraoke</button>;
@@ -70,7 +126,7 @@ export default function YoutubePublish(video:{file:string;artist:string;song:str
         <label>Görünürlük<select className={field} value={privacy} onChange={e=>setPrivacy(e.target.value)}>{Object.entries(visibility).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
         <label>Çocuklara özel mi?<select className={field} value={kids} onChange={e=>setKids(e.target.value)}><option value="">Seçin</option><option value="yes">Evet</option><option value="no">Hayır</option></select></label>
       </div>
-      <p>Varsayılan görünürlük gizli. Hemen yayınlamak için Herkese açık seçeneğini işaretleyin.</p>
+      <p>Her yeni videoda “Herkese açık” ve “Hayır” seçilir. Yüklemeden önce bu videoya uygun olduğunu kontrol edin.</p>
       <div className="flex flex-wrap justify-between gap-2">
         <button type="button" className={button} onClick={prepare}>AI taslağını yenile</button>
         <button type="button" disabled={!ticket||!connected||!kids||!title.trim()||title.length>100||bytes>5000||size>500||/[<>]/.test(title+description)}
